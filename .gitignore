@@ -17,7 +17,6 @@ dist
 
 # experimental results
 exp
-results
 wandb
 *.csv
 *.png
@@ -46,3 +45,10 @@ __pycache__
 
 # macOS
 .DS_Store
+
+# flywheel: the graph DB is local-only, never tracked
+.flywheel/
+
+# tasklets: keep the result tables, exp/ dumps stay out
+results/*
+!results/*.csv

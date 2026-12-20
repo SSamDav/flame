@@ -130,6 +130,35 @@ def infer_dtype(dtype_arg: str, device: torch.device) -> Optional[torch.dtype]:
     return torch.float32
 
 
+def _reload_exact_weights(model, path: str) -> None:
+    """Undo the re-initialisation transformers runs after loading.
+
+    fla's Mamba sets `dt_proj.bias` in `_init_weights` (inverse-softplus of the sampled
+    time steps) and `from_pretrained` runs init once more after filling the weights, so
+    the evaluated model does not match the trained one: for samba x multi-recall the
+    checkpoint had bias [-2.88, -0.95, ...] while the loaded model had [-5.15, -2.27, ...],
+    which changes every SSM time step. Measured 2026-12-20: that alone took samba from
+    ~0.98 token accuracy (train split, DCP-loaded) to 0.09 (from_pretrained).
+    Reloading the file's tensors strictly makes the evaluated model the trained one.
+    """
+    import glob
+
+    import torch
+    from safetensors.torch import load_file
+
+    files = sorted(glob.glob(os.path.join(path, "*.safetensors")))
+    if not files:
+        return
+    state = {}
+    for f in files:
+        state.update(load_file(f))
+    missing, unexpected = model.load_state_dict(state, strict=False)
+    if missing or unexpected:
+        raise RuntimeError(
+            f"weight reload mismatch for {path}: missing={missing[:5]} unexpected={unexpected[:5]}"
+        )
+
+
 def resolve_split_dataset(dataset_name: str, split: str) -> Dataset:
     if os.path.isdir(dataset_name):
         split_file = os.path.join(dataset_name, f"{split}.csv")
@@ -543,6 +572,8 @@ def main() -> None:
         trust_remote_code=args.trust_remote_code,
         torch_dtype=dtype,
     )
+    if os.path.isdir(args.model_name):
+        _reload_exact_weights(model, args.model_name)
     model.to(device)
     model.eval()
 

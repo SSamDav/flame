@@ -1,0 +1,42 @@
+{
+    "allow_neg_eigval": false,
+    "attn": [
+        {
+            "layers": [
+                1
+            ],
+            "num_heads": 2,
+            "num_kv_heads": 2,
+            "qkv_bias": false,
+            "rope_theta": null,
+            "window_size": null
+        }
+    ],
+    "attn_mode": "chunk",
+    "bos_token_id": 1,
+    "conv_size": 4,
+    "eos_token_id": 2,
+    "expand_v": 1.0,
+    "fuse_cross_entropy": true,
+    "fuse_linear_cross_entropy": false,
+    "fuse_norm": true,
+    "fuse_swiglu": true,
+    "head_dim": 32,
+    "hidden_act": "swish",
+    "hidden_ratio": 4,
+    "hidden_size": 64,
+    "initializer_range": 0.02,
+    "intermediate_size": null,
+    "max_position_embeddings": 1024,
+    "model_type": "gated_deltaproduct",
+    "norm_eps": 1e-05,
+    "num_heads": 2,
+    "num_hidden_layers": 2,
+    "num_householder": 1,
+    "tie_word_embeddings": false,
+    "use_cache": true,
+    "use_forget_gate": true,
+    "use_output_gate": true,
+    "use_short_conv": true,
+    "vocab_size": 292
+}
