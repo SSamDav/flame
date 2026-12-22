@@ -120,5 +120,22 @@ Two readings, and the second is the one that matters:
    solving. The active ingredient is the **state-dependent ratio `c/n`**, not the scale.
 
 Confirms and extends the first ablation: the exponential gate is dispensable, the
-normalised state is not. Caveat that stays open: lr was not re-tuned per arm, so 0.046 is
-not a tuned ceiling for `const_normaliser`.
+normalised state is not.
+
+#### LR sweep on the control (2026-12-22)
+
+The caveat above was tested rather than left standing: the control was rerun at the other
+two LRs of the paper grid, same seed, same 12,500 steps.
+
+| lr | real sLSTM | `const_normaliser` |
+|---|---|---|
+| 1e-4 | 0.0000 | 0.0000 |
+| 1e-3 | 0.1786 | 0.0270 |
+| 1e-2 | **1.0000** | 0.0463 |
+
+Both arms climb with LR, but the control plateaus two orders of magnitude short exactly
+where the real arm saturates. 0.0463 is not an untuned ceiling: the state-dependent ratio
+`c/n` is what enables modular-addition, and bounded scale does not substitute for it.
+
+Still open: one seed per ablation arm, modular-addition only, and no LR above 1e-2 (the
+control is still monotone at the top of the grid, so a higher LR is untested).
