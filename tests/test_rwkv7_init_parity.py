@@ -108,6 +108,25 @@ def main():
         nonfinite = sum(int(torch.isnan(p).sum()) for p in w_lora)
         check("w_lora initialised", nonfinite == 0, f"{len(w_lora)} w_lora weights, {nonfinite} NaN")
 
+    # 4b. On GPU the hook must leave every parameter on one device. fla's ffn init builds
+    #     `torch.ones(...)` with no device; under to_empty(cuda) that leaves x_k on CPU and the
+    #     forward dies with "Tensor device mismatch". CPU-only runs cannot see this.
+    if torch.cuda.is_available():
+        config = AutoConfig.from_pretrained(cfg)
+        config.vocab_size = 292
+        with torch.device("meta"):
+            gpu_model = AutoModelForCausalLM.from_config(config)
+            gpu_model.apply(lambda m: setattr(m, "_is_hf_initialized", False))
+        gpu_model.to_empty(device="cuda")
+        _reinit_fla_mixers(gpu_model)
+        with torch.no_grad():
+            gpu_model.post_init()
+        strays = [n for n, p in gpu_model.named_parameters() if p.device.type != "cuda"]
+        strays += [n for n, b in gpu_model.named_buffers() if b.device.type != "cuda"]
+        check("all params on cuda", not strays, f"{len(strays)} stray tensors" + (f": {strays[:3]}" if strays else ""))
+        del gpu_model
+        torch.cuda.empty_cache()
+
     # 5. A config that was never affected must be untouched (no regression on the other arms).
     for other in ("configs/hgrn2_1M.json", "configs/comba_1M.json"):
         model = build_nan_model(other)

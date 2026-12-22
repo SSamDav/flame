@@ -77,6 +77,19 @@ def _reinit_fla_mixers(model) -> None:
         with torch.no_grad():
             m.apply(m._initialize_weights)
 
+    # fla's inits build some of their tensors without a device: RWKV7FeedForward._initialize_weights
+    # does `ddd = torch.ones(...)` and assigns it to `self.x_k`, so under to_empty(cuda) x_k lands on
+    # CPU and the first forward dies with "Tensor device mismatch" (addcmul cuda:0 vs cpu). fla never
+    # hits this because it builds on CPU and moves afterwards; we build straight onto the device.
+    ref = next(model.parameters()).device
+    with torch.no_grad():
+        for p in model.parameters():
+            if p.device != ref:
+                p.data = p.data.to(ref)
+        for b in model.buffers():
+            if b.device != ref:
+                b.data = b.data.to(ref)
+
 
 def build_tokenizer(job_config: JobConfig) -> AutoTokenizer:
     return AutoTokenizer.from_pretrained(job_config.model.tokenizer_path)
