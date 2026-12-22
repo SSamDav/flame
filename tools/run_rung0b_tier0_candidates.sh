@@ -22,7 +22,7 @@ SEED=42
 LRS="1e-4 1e-3 1e-2"
 STAGE1_TASK=modular-addition
 STAGE2_TASKS="flip-flop multi-recall"
-ARMS="rwkv7 hgrn2 mesa_net comba"
+ARMS="${ARMS:-rwkv7 hgrn2 mesa_net comba}"
 VALLOSS=/tmp/rung0b_valloss.txt
 FAIL=0
 : > "$VALLOSS"
@@ -34,6 +34,9 @@ run_one() {  # arch task lr
   local OUT="exp/${SLUG}-seed${SEED}-lr${LR}-1M-${TASK}/128.seqlen1024.context1024.warmup1250.update1.steps12500.cosine.lr${LR}"
   local CSV="results/${ARCH}_lr${LR}_seed${SEED}__${TASK}.csv"
   if [ -s "$CSV" ]; then echo "skip ${TAG} (already evaluated)"; return 0; fi
+  # A stale dump folder makes the trainer resume the OLD checkpoint and finish in seconds,
+  # silently re-evaluating the previous model. Wipe it: these runs are not meant to resume.
+  rm -rf "$OUT"
   echo "=== tasklets-${TAG}"
   exp-run --name "tasklets-${TAG}" --gpu-pct=off --gpu-mem=off -- bash train.sh \
     --job.config_file configs/fla_tb.toml --job.dump_folder "$OUT" \
