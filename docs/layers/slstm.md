@@ -137,5 +137,29 @@ Both arms climb with LR, but the control plateaus two orders of magnitude short 
 where the real arm saturates. 0.0463 is not an untuned ceiling: the state-dependent ratio
 `c/n` is what enables modular-addition, and bounded scale does not substitute for it.
 
-Still open: one seed per ablation arm, modular-addition only, and no LR above 1e-2 (the
-control is still monotone at the top of the grid, so a higher LR is untested).
+#### Correction (2026-12-22, later): it is boundedness, not the ratio
+
+The paragraph above was wrong, and two more runs say so. `const_normaliser` was still
+climbing at the top of the paper's grid, so the control was pushed outside it: at lr 3e-2 it
+reaches **0.6330**, and at lr 1e-2 with **25,000 steps** it reaches **0.9996** (val 3.1e-4).
+The control was never on a plateau -- it was slow. So the state-dependent ratio `c/n` is
+**not required**; it is worth roughly 2x the steps or 3x the LR.
+
+What survives is the other half, and it is what actually matters:
+
+| arm | 12.5k @1e-2 | 25k @1e-2 | 12.5k @3e-2 |
+|---|---|---|---|
+| `none` (real sLSTM) | 1.0000 | -- | -- |
+| `convex_gate` | 1.0000 | -- | -- |
+| `const_normaliser` | 0.0463 | **0.9996** | **0.6330** |
+| `no_normaliser` | 0.0000 (val 2.85) | **0.0000** (val 2.31) | **0.0000** (val 3.59) |
+
+`no_normaliser` does not recover with twice the steps or three times the LR -- it is not
+slow, it is broken, and the reason is the one the probe measures: `h` reaches 75 where the
+real arm is bounded by 1. **Bounded state is necessary; the exact normaliser is only an
+efficiency factor.** The sLSTM's advantage at the paper's 12,500-step budget is therefore
+**sample efficiency**, a weaker and more honest claim than "the state-dependent ratio is the
+active ingredient".
+
+Still open: one seed per ablation arm, modular-addition only, and the real sLSTM was never
+run at 3e-2 or 25k (it already saturates, so the comparison at longer budgets is untested).

@@ -26,6 +26,10 @@ STAGE2_TASKS="${STAGE2_TASKS-flip-flop multi-recall}"
 # ARMS/SEED/VALLOSS are overridable so the same runner serves the params-matched reruns
 ARMS="${ARMS:-slstm_2l mlstm_2l mingru_2l mingru_vanilla_2l}"
 VALLOSS="${VALLOSS:-/tmp/rung0c_valloss.txt}"
+# STEPS/CSVTAG exist so a longer run (or any variant of the same arm+lr+seed) does not
+# collide with the standard 12,500-step cell: the CSV name carries CSVTAG.
+STEPS="${STEPS:-12500}"
+CSVTAG="${CSVTAG:-}"
 FAIL=0
 : > "$VALLOSS"
 
@@ -33,8 +37,8 @@ run_one() {  # arch task lr
   local ARCH="$1" TASK="$2" LR="$3"
   local SLUG="${ARCH//_/-}"
   local TAG="rung0c-${SLUG}-${TASK}-lr${LR}-seed${SEED}"
-  local OUT="exp/${SLUG}-seed${SEED}-lr${LR}-1M-${TASK}/128.seqlen1024.context1024.warmup1250.update1.steps12500.cosine.lr${LR}"
-  local CSV="results/${ARCH}_lr${LR}_seed${SEED}__${TASK}.csv"
+  local OUT="exp/${SLUG}-seed${SEED}-lr${LR}-1M-${TASK}/128.seqlen1024.context1024.warmup1250.update1.steps${STEPS}.cosine.lr${LR}"
+  local CSV="results/${ARCH}_lr${LR}_seed${SEED}__${TASK}${CSVTAG}.csv"
   if [ ! -s "configs/${ARCH}_1M.json" ]; then echo "SKIP ${TAG}: configs/${ARCH}_1M.json missing (layer not implemented)"; return 0; fi
   if [ -s "$CSV" ]; then echo "skip ${TAG} (already evaluated)"; return 0; fi
   echo "=== tasklets-${TAG}"
@@ -45,7 +49,7 @@ run_one() {  # arch task lr
     --optimizer.name AdamW --optimizer.eps 1e-15 --optimizer.lr "$LR" \
     --lr_scheduler.warmup_steps 1250 --lr_scheduler.lr_min 0.1 --lr_scheduler.decay_type cosine \
     --training.batch_size 128 --training.seq_len 1024 --training.context_len 1024 \
-    --training.gradient_accumulation_steps 1 --training.steps 12500 \
+    --training.gradient_accumulation_steps 1 --training.steps "$STEPS" \
     --training.max_norm 1.0 --training.skip_nan_inf \
     --training.data_backend tasklets --training.dataset "zaydzuhri/${TASK}" \
     --training.dataset_split train --training.validation_interval 100 \
