@@ -12,7 +12,11 @@ Tasklets: a single fixed recipe, one variable.
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tier0 import TIER0_TASKS  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -60,7 +64,7 @@ def main() -> None:
         if not path.exists():
             print(f"skip {cfg}: no config")
             continue
-        for task in ("flip-flop", "multi-recall", "modular-addition"):
+        for task in TIER0_TASKS:
             line = tpl.replace("configs/gated_deltanet_1M.json", f"configs/{cfg}.json")
             line = line.replace("zaydzuhri/multi-recall", f"zaydzuhri/{task}")
             line = line.replace("--eval-task multi_recall", f"--eval-task {task.replace('-', '_')}")
@@ -71,7 +75,7 @@ def main() -> None:
             out.append(line)
 
     (REPO / "commands_candidates.txt").write_text("\n".join(out) + "\n")
-    print(f"{len(out)} candidate commands = {len(CANDIDATES)} configs x 3 tasks")
+    print(f"{len(out)} candidate commands = {len(CANDIDATES)} configs x {len(TIER0_TASKS)} tasks")
 
 
 if __name__ == "__main__":

@@ -21,14 +21,18 @@ Usage: python3 tools/make_baseline_commands.py [--archs a,b,c] [--out commands_b
 """
 import argparse
 import re
+import sys
 from pathlib import Path
 
 # H4's linear core, H5's linear core, the pure-attention reference, and the only hybrid the
 # paper itself evaluates. Anything else is a cost with no comparison value for us right now.
 DEFAULT_ARCHS = ["transformer", "gated_deltanet", "gated_deltaproduct", "samba"]
 
-# Tier-0 tasks from the screening protocol (graph node `Protocol: two-tier screening`).
-TIER0_TASKS = ["flip-flop", "multi-recall", "modular-addition"]
+# Tier-0 tasks come from the shared list (graph node `Protocol: two-tier screening`),
+# so the baseline and candidate generators cannot drift apart. Changed 2026-12-22: flip-flop
+# out (saturated in 14/15 architectures), counting in.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tier0 import TIER0_TASKS  # noqa: E402
 
 PATTERN = re.compile(r"--training\.dataset /workspace/\.cache/zaydzuhri___([a-z\-]+)/default")
 
