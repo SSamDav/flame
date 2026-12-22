@@ -41,6 +41,7 @@ class SLSTMConfig(PretrainedConfig):
         fuse_cross_entropy: bool = True,
         vocab_size: int = 32000,
         slstm_bias: bool = True,
+        slstm_ablation: str = "none",
         attn: Optional[dict] = None,
         **kwargs,
     ):
@@ -54,6 +55,12 @@ class SLSTMConfig(PretrainedConfig):
         self.recurrent_weight_init = recurrent_weight_init
         self.forget_bias_init = forget_bias_init
         self.mixer_norm = mixer_norm
+        # mechanism ablation (see docs/layers/slstm.md): "none" is the real sLSTM,
+        # "convex_gate" replaces the exponential input gate with a sigmoid,
+        # "no_normaliser" drops the division by the state normaliser n_t.
+        if slstm_ablation not in ("none", "convex_gate", "no_normaliser"):
+            raise ValueError(f"slstm_ablation must be none|convex_gate|no_normaliser, got {slstm_ablation!r}")
+        self.slstm_ablation = slstm_ablation
         self.slstm_bias = slstm_bias
 
         self.hidden_ratio = hidden_ratio

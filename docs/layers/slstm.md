@@ -55,3 +55,31 @@ train loss 5.70 → 2.88 in 50 steps; validation loss 2.3109 → 2.2864 → 2.27
 - Params-matched only against LSTM (112,064 vs 112,320). No MLP here; the `fla` layers carry a 49k/layer SwiGLU, so
   sLSTM vs `fla` mixers is **not** params-matched.
 - 1M at d=64 is unreachable even at 1 head (max 112,064); a true 1M needs hidden_size 256 (~940k at 4 heads).
+
+## Mechanism ablation (2026-12-22)
+
+Question: **which** part of the sLSTM solves modular_addition? Three candidates were named
+when only the sLSTM passed (exp gate / state normaliser / per-head LN). `SLSTMMixer` now
+takes `slstm_ablation`, run through `slstm_torch_recurrence` (plain torch: the fla kernel
+has the real activations welded in). `ablation="none"` is bit-exact with
+`fla.ops.slstm.naive_recurrent_slstm` (max abs 0.0 at three shapes,
+`tests/test_slstm_ablation.py`).
+
+Protocol: same 12,500 steps, lr 1e-2 (the lr stage 1 selected for the real arm), seed 42,
+same task -- one variable changed.
+
+| arm | change | modular_addition exact | val loss |
+|---|---|---|---|
+| `slstm_2l` | the real sLSTM | 1.0000 | 2.0e-06 |
+| `slstm_convexgate_2l` | `i = sigmoid(ri)`, `f = sigmoid(rf)`; `n` kept | **1.0000** | 2.3e-05 |
+| `slstm_nonorm_2l` | exp gate kept; `h = o * c` (no `/ n`) | **0.0000** (token 0.1004) | 2.85 |
+
+**The exponential input gate is not the active ingredient**: a strictly convex sigmoid gate
+still reaches exact 1.0000. Removing the normaliser kills it.
+
+Caveat, and it is the one that matters: dropping `/n` also changes the **scale** of the
+hidden state fed back into the gates, so this arm confounds *expressivity* with
+*conditioning*. Its loss plateaued at 2.85 (not ln 292 = 5.68) rather than diverging, which
+is consistent with either explanation, and lr was not re-tuned for the ablation arms. A
+"scale-only" control (divide by a constant instead of the running `n`) would separate them
+and has **not** been run.

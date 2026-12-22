@@ -51,6 +51,7 @@ class SLSTMBlock(nn.Module):
                 norm=config.mixer_norm,
                 norm_eps=config.norm_eps,
                 bias=config.slstm_bias,
+                ablation=getattr(config, "slstm_ablation", "none"),
             )
 
     def forward(

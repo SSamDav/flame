@@ -123,6 +123,62 @@ def naive_recurrent_slstm(
     )
 
 
+# ------------------------------------------------------------------- ablation loop
+_ABLATIONS = ("none", "convex_gate", "no_normaliser")
+
+
+def slstm_torch_recurrence(
+    x: torch.Tensor,
+    recurrent_weight: torch.Tensor,
+    initial_state: Optional[StateTuple] = None,
+    output_final_state: bool = False,
+    ablation: str = "none",
+) -> Tuple[torch.Tensor, Optional[StateTuple]]:
+    """Same recurrence as the fla kernel, in plain torch, with two switches.
+
+    Written for the mechanism ablation (docs/layers/slstm.md): which part of the sLSTM
+    is what makes it solve modular-addition, the exponential input gate or the
+    normalised state. ``ablation="none"`` must reproduce ``naive_recurrent_slstm``
+    exactly -- ``tests/test_slstm_ablation.py`` is the check.
+
+    ================ =====================================================
+    ablation         change, everything else held fixed
+    ================ =====================================================
+    none             i = exp(ri - m'), f = exp(logf + m - m'), h = o * c / n
+    convex_gate      i = sigmoid(ri), f = sigmoid(rf): the minGRU/GRU gate
+                     family, state still normalised by n (m becomes unused)
+    no_normaliser    exp gate kept, h = o * c, i.e. the state is unnormalised
+    ================ =====================================================
+    """
+    if ablation not in _ABLATIONS:
+        raise ValueError(f"ablation must be one of {_ABLATIONS}, got {ablation!r}")
+    b, t, _, h, d = x.shape
+    odtype = x.dtype  # keep the caller's dtype: the eval path casts modules to bf16
+    x = x.float()
+    w = recurrent_weight.float()
+    if initial_state is None:
+        hh, c, n, m = (torch.zeros(b, h, d, dtype=torch.float32, device=x.device) for _ in range(4))
+    else:
+        hh, c, n, m = (s.float() for s in initial_state)
+    ys = []
+    for k in range(t):
+        ri, rf, rz, ro = (x[:, k] + torch.einsum("bhk,hgkj->bghj", hh, w)).unbind(1)
+        logf = nn.functional.logsigmoid(rf)
+        m_new = torch.maximum(ri, logf + m)
+        if ablation == "convex_gate":
+            i, f = torch.sigmoid(ri), torch.sigmoid(rf)
+        else:
+            i, f = torch.exp(ri - m_new), torch.exp(logf + m - m_new)
+        c = f * c + i * torch.tanh(rz)
+        n = f * n + i
+        m = m_new
+        hh = torch.sigmoid(ro) * c if ablation == "no_normaliser" else torch.sigmoid(ro) * c / n
+        ys.append(hh)
+    y = torch.stack(ys, 1).to(odtype) if ys else x.new_empty(b, 0, h, d, dtype=odtype)
+    final = (hh, c, n, m) if output_final_state else None
+    return y, final
+
+
 # ------------------------------------------------------------------- dispatchers
 def _as_supported_dtype(t: torch.Tensor) -> torch.Tensor:
     return t if t.dtype in SUPPORTED_DTYPES else t.float()
@@ -289,6 +345,7 @@ class SLSTMMixer(nn.Module):
         norm_eps: float = 1e-6,
         backend: str = "auto",
         bias: bool = True,
+        ablation: str = "none",
     ):
         super().__init__()
         if num_heads < 1 or hidden_size % num_heads != 0:
@@ -311,6 +368,7 @@ class SLSTMMixer(nn.Module):
         self.norm_eps = norm_eps
         self.backend = backend
         self.has_bias = bias
+        self.ablation = ablation
 
         if in_proj == "dense":
             self.in_proj = nn.Linear(hidden_size, NUM_GATES * hidden_size, bias=False)
@@ -430,7 +488,17 @@ class SLSTMMixer(nn.Module):
         mask = attention_mask if (attention_mask is not None and attention_mask.dim() == 2) else None
         padded = mask is not None and bool((mask == 0).any())
 
-        if padded:
+        if self.ablation != "none":
+            # Ablation arm: the fla kernel has the real activations welded in, so the
+            # switched term has to run in plain torch (sequential, slow -- it is the
+            # ablation, not a candidate layer). Padding needs the packed path and is
+            # therefore not supported here.
+            if padded:
+                raise RuntimeError("slstm_ablation != 'none' does not support a padded batch")
+            y, final = slstm_torch_recurrence(
+                gates, self.recurrent_weight, init, output_final_state=True, ablation=self.ablation
+            )
+        elif padded:
             # No mask support anywhere in fla: pack and run the naive reference.
             y, final = masked_recurrent_slstm(gates, self.recurrent_weight, mask, init)
         else:

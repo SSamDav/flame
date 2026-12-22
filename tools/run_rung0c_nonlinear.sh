@@ -19,9 +19,9 @@ export PYTHONPATH="$PWD/tools/shimpath${PYTHONPATH:+:$PYTHONPATH}"
 export WANDB_PROJECT=tasklets NGPU=1
 
 SEED="${SEED:-42}"
-LRS="1e-4 1e-3 1e-2"
+LRS="${LRS:-1e-4 1e-3 1e-2}"
 STAGE1_TASK=modular-addition
-STAGE2_TASKS="flip-flop multi-recall"
+STAGE2_TASKS="${STAGE2_TASKS-flip-flop multi-recall}"
 # arm = config basename; a missing config means that layer is not implemented yet -> skipped loudly
 # ARMS/SEED/VALLOSS are overridable so the same runner serves the params-matched reruns
 ARMS="${ARMS:-slstm_2l mlstm_2l mingru_2l mingru_vanilla_2l}"
