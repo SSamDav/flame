@@ -190,9 +190,19 @@ script filters it to:
     archs: transformer (pure-attention reference), gated_deltanet (linear core of H4),
            gated_deltaproduct (linear core of H5; paper uses n_h = 2, config matches at
            196,744), samba (the only hybrid the paper itself evaluates)
-    tasks: flip-flop, multi-recall, modular-addition   (tier 0, per the protocol node)
+    tasks: counting, multi-recall, modular-addition, sorting   (tier 0, per the protocol
+           node; the set lives in tools/tier0.py and both generators import it, so the
+           baseline and candidate lists cannot drift apart)
+           changed 2026-12-22 (D6): flip-flop out, counting in -- flip-flop reached
+           >= 0.99 in 14 of the 15 architectures we have results for (min 0.954), so it
+           cannot rank candidates; counting spans 0 to 0.77 across the paper's 24 archs
+           and nobody solves it.
+           changed 2026-12-22 (D7): sorting in as a 4th task -- weakly correlated with
+           counting (Pearson +0.30, Spearman +0.47 over the paper's 24 archs), 6 archs
+           at 0.00 against none for counting, so it carries its own signal. Cost: +33%
+           GPU per candidate (3 -> 4 tasks).
 
-=> 12 architecture-task commands, each run once per learning rate = **36 training runs**.
+=> 16 architecture-task commands, each run once per learning rate = **48 training runs**.
 `--tasks all` keeps the paper's full 16 (192 runs); `--archs` swaps the families.
 
 Kept verbatim from the paper: 12,500 steps, batch 128, seq len 1,024 = context 1,024,
@@ -206,7 +216,7 @@ Only paths change: `--training.dataset` goes from the paper's absolute
 
 Run with `bash train_lr_sweep_best.sh --commands commands_baselines.txt --lrs 1e-4,1e-3,1e-2`.
 
-### Still missing before these 36 runs are faithful
+### Still missing before these 48 runs are faithful
 
 - **samba / sliding window**: `configs/samba_1M.json` uses `window_size: 128`; this shim
   deliberately raises instead of silently computing full attention, so samba is the one
@@ -215,7 +225,7 @@ Run with `bash train_lr_sweep_best.sh --commands commands_baselines.txt --lrs 1e
   summary. Without a wandb project the selection step does not exist, and the paper always
   reports the best of the three.
 - **data**: datasets download at start of run; only `zaydzuhri/multi-recall` is cached
-  locally today (the other two tier-0 tasks will download).
+  locally today (the other three tier-0 tasks will download).
 
 ## Launching runs: `exp-run`, and no wandb (2026-12-19, owner's instruction)
 
@@ -236,7 +246,7 @@ nothing in `flame/` or `torchtitan` is edited.
 
 Wrapper: `tools/exp_run_baselines.py`, three modes.
 
-    python tools/exp_run_baselines.py run --dry-run     # 36 scopes for tier 0, run nothing
+    python tools/exp_run_baselines.py run --dry-run     # 48 scopes for tier 0, run nothing
     python tools/exp_run_baselines.py run --limit 1     # one architecture-task (3 runs)
     python tools/exp_run_baselines.py run               # all of tier 0, sequentially
     python tools/exp_run_baselines.py select            # best LR per combo, then convert+eval
@@ -309,7 +319,7 @@ task not being "solved" (< 0.90) by this architecture in the paper either.
 What that does and does not prove. It proves the harness runs end to end and that a linear
 family reproduces the paper, despite fla 0.6.0 instead of 0.2.0 and the TensorBoard switch.
 It does NOT test the SDPA shim: GatedDeltaNet has no attention layer, so `transformer` and
-`samba` -- 18 of the 36 tier-0 runs -- remain unvalidated by an actual run.
+`samba` -- 24 of the 48 tier-0 runs -- remain unvalidated by an actual run.
 
 Two fixes the pilot forced, both already in the launcher:
 - `train.sh` calls bare `python`; without the venv on PATH it dies with
