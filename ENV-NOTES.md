@@ -126,6 +126,50 @@ the 4-layer pair is the standard 3:1 interleave. The control runs are not option
 them a win cannot be separated from depth, from the preconditioner, or from the positional
 encoding.
 
+## Per-layer mixer stacks: the `hybrid` model type (2026-12-22, owner's ask)
+
+The hybrid support in `custom_models/lstm` covers two types only (base mixer + `attn.layers`).
+The 4-layer stacking sweep (Flywheel H11) needs three in one stack, in a given order, so there
+is a new model type:
+
+    custom_models/hybrid/{config_hybrid.py,modeling_hybrid.py}   model_type "hybrid"
+    mixer_types: ["lstm" | "gdn" | "attn", ...]   one entry per layer, order = depth order
+
+`mixer_types` must agree with `attn.layers` (the config raises on load if they disagree), and
+`HybridModel` subclasses `LSTMModel`, so the forward path, cache handling and generation code
+are the ones the 2-layer lstm+attn hybrid already runs -- only the block list is rebuilt.
+
+Two things to know before comparing these runs to anything else:
+
+  * **Blocks are mixer-only.** `HybridBlock` is a copy of `LSTMBlock` (norm + mixer + residual),
+    so a `gdn` layer here is a bare `GatedDeltaNet` mixer, *not* fla's `GatedDeltaNetBlock`,
+    which adds a `GatedMLP`. That matches our 2-layer hybrid, and it is deliberate: mixing the
+    two block shapes would confound mixer type with the presence of an MLP. It does mean these
+    `gdn` layers are not the paper's `gated_deltanet` layers.
+  * **Not param-matched.** The four orders differ by ~22% in parameters (118,700 to 145,216 at
+    hidden 64, vocab 292), so a win says "this order at this budget", not "this order at equal
+    parameters".
+
+Name trap, worth a line: transformers' `PretrainedConfig` already has a `layer_types` field with
+a strict validator (`full_attention`, `linear_attention`, `hybrid`, ...). Our first version used
+that name and training ran fine, but `convert_dcp_to_hf` died with
+`StrictDataclassClassValidationError` when writing `config.json`. Hence `mixer_types`.
+
+Configs, all 4 layers, attn last (except `lala`), NoPE, `commands_hybrid4l.txt`
+(4 orders x 4 tier-0 tasks x 3 seeds, lr 1e-2):
+
+| config | order | params |
+|---|---|---|
+| `hybrid4l_lala_1M.json` | LSTM -> attn -> LSTM -> attn | 145,216 |
+| `hybrid4l_lgga_1M.json` | LSTM -> GDN -> GDN -> attn | 134,536 |
+| `hybrid4l_ggla_1M.json` | GDN -> GDN -> LSTM -> attn | 134,536 |
+| `hybrid4l_ggga_1M.json` | GDN -> GDN -> GDN -> attn | 118,700 |
+
+lr 1e-2 only, and three seeds rather than a sweep: H6 showed the 4-layer sweep maximum is a seed
+lottery (one seed 0.45, the rest 0.0), so the design buys seeds instead of LRs. Generator:
+`tools/make_hybrid4l_commands.py`; smoke-tested at 5 steps for `lala`, `lgga` and `ggga`,
+including convert + evaluate.
+
 ## Ministral-3-style control (`configs/transformer_gqa_ministral_style_1M.json`)
 
 Verified against the real thing on 2026-12-19 (HF config blob for

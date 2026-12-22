@@ -4,7 +4,7 @@ import importlib
 import warnings
 
 
-_MODEL_PACKAGES = ("sba", "gru", "lstm", "slstm", "mingru", "mlstm")
+_MODEL_PACKAGES = ("sba", "gru", "lstm", "slstm", "mingru", "mlstm", "hybrid")
 
 for _pkg in _MODEL_PACKAGES:
     try:
