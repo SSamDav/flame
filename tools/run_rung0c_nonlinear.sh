@@ -18,13 +18,14 @@ export PATH="$PWD/.venv/bin:$PATH" VIRTUAL_ENV="$PWD/.venv"
 export PYTHONPATH="$PWD/tools/shimpath${PYTHONPATH:+:$PYTHONPATH}"
 export WANDB_PROJECT=tasklets NGPU=1
 
-SEED=42
+SEED="${SEED:-42}"
 LRS="1e-4 1e-3 1e-2"
 STAGE1_TASK=modular-addition
 STAGE2_TASKS="flip-flop multi-recall"
 # arm = config basename; a missing config means that layer is not implemented yet -> skipped loudly
-ARMS="slstm_2l mlstm_2l mingru_2l mingru_vanilla_2l"
-VALLOSS=/tmp/rung0c_valloss.txt
+# ARMS/SEED/VALLOSS are overridable so the same runner serves the params-matched reruns
+ARMS="${ARMS:-slstm_2l mlstm_2l mingru_2l mingru_vanilla_2l}"
+VALLOSS="${VALLOSS:-/tmp/rung0c_valloss.txt}"
 FAIL=0
 : > "$VALLOSS"
 
@@ -75,7 +76,7 @@ for A in $ARMS; do
 done
 
 echo "--- rung0c summary (arm / lr / exact / token)"
-for f in results/*_lr*_seed42__*.csv; do
+for f in results/*_lr*_seed${SEED}__*.csv; do
   case "$(basename "$f")" in slstm_*|mlstm_*|mingru_*) ;; *) continue ;; esac
   .venv/bin/python - "$f" <<'PY'
 import csv,sys

@@ -45,6 +45,7 @@ class MinGRUBlock(nn.Module):
                 layer_idx=layer_idx,
                 bias=config.mingru_bias,
                 variant=getattr(config, "mingru_variant", "log"),
+                mixer_hidden_size=getattr(config, "mixer_hidden_size", None),
             )
 
     def forward(

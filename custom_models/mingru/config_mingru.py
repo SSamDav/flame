@@ -30,6 +30,7 @@ class MinGRUConfig(PretrainedConfig):
         vocab_size: int = 32000,
         mingru_bias: bool = True,
         mingru_variant: str = "log",
+        mixer_hidden_size: Optional[int] = None,
         attn: Optional[dict] = None,
         **kwargs,
     ):
@@ -51,6 +52,7 @@ class MinGRUConfig(PretrainedConfig):
         self.vocab_size = vocab_size
 
         self.mingru_bias = mingru_bias
+        self.mixer_hidden_size = mixer_hidden_size
         # "log" = paper's log-space / non-negative variant (arXiv 2410.01201 App. B),
         # "vanilla" = signed a_t h_{t-1} + b_t scan (control: log-space state is >= 0 forever)
         if mingru_variant not in ("log", "vanilla"):

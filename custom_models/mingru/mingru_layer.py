@@ -67,6 +67,7 @@ class MinGRUMixer(nn.Module):
         layer_idx: int,
         bias: bool = True,
         variant: str = "log",
+        mixer_hidden_size: Optional[int] = None,
     ):
         super().__init__()
         if variant not in ("log", "vanilla"):
@@ -74,9 +75,15 @@ class MinGRUMixer(nn.Module):
         self.hidden_size = hidden_size
         self.layer_idx = layer_idx
         self.variant = variant
+        # Widened mixer (2026-12-22): the paper's mixer at hidden_size has 62,400 params
+        # against the 112,320 of lstm_2l/slstm_2l, so it is not params-matched for the
+        # rung 0c comparison. mixer_hidden_size expands the scanned state's width; the
+        # residual stream stays at hidden_size. None keeps the paper's shape exactly.
+        self.mixer_hidden_size = int(mixer_hidden_size or hidden_size)
+        d = self.mixer_hidden_size
 
-        self.in_proj = nn.Linear(hidden_size, 2 * hidden_size, bias=bias)
-        self.o_proj = nn.Linear(hidden_size, hidden_size, bias=False)
+        self.in_proj = nn.Linear(hidden_size, 2 * d, bias=bias)
+        self.o_proj = nn.Linear(d, hidden_size, bias=False)
 
     # ---- helpers -------------------------------------------------------
     def _ab_log(self, k: torch.Tensor, h_tilde: torch.Tensor):
