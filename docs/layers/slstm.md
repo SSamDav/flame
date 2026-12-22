@@ -46,7 +46,7 @@ state is small and there is one Triton launch per layer, not per timestep in Pyt
 
 ## Smoke run (exp/smoke-slstm, 400 steps, lr 1e-3, modular-addition)
 train loss 5.70 → 2.88 in 50 steps; validation loss 2.3109 → 2.2864 → 2.2700 → 2.2642 at steps 100/200/300/400.
-**Not a uniform-output collapse** (ln 10 = 2.302585 is the start, not a ceiling) — this is the check `rwkv7` failed.
+**Not a uniform-output collapse** (ln 10 = 2.302585 is the start, not a ceiling) — this is the check `rwkv7` failed (that collapse was its 68.6%-uninitialised-mixer bug, fixed 2026-12-22 — see `docs/layers/rwkv7.md`).
 400 steps is far too few to read modadd accuracy; the finding is "it trains", not "it solves".
 
 ## Caveats
