@@ -37,6 +37,23 @@ def main():
     y0, _ = slstm_torch_recurrence(x, w)
     y1, _ = slstm_torch_recurrence(x, w, ablation="convex_gate")
     y2, _ = slstm_torch_recurrence(x, w, ablation="no_normaliser")
+    y3, _ = slstm_torch_recurrence(x, w, ablation="const_normaliser")
+    # the scale control must stay bounded like the real arm (|h| <= 1 since |c| <= n)
+    # but differ from it: the divisor is the running mean, not the current state
+    # |h| <= 1 for the real arm by construction; the running mean lags by one step so the
+    # control overshoots slightly, but it must not grow with t the way no_normaliser does
+    xl = torch.randn(2, 256, 4, 1, 16)
+    y3l, _ = slstm_torch_recurrence(xl, w, ablation="const_normaliser")
+    y2l, _ = slstm_torch_recurrence(xl, w, ablation="no_normaliser")
+    growth = y3l.abs().max().item() / max(y3.abs().max().item(), 1e-9)
+    check("const_normaliser stays bounded while no_normaliser grows",
+          growth < 1.2 and y2l.abs().max().item() > 1.5 * y3l.abs().max().item(),
+          f"max|h| T32 {y3.abs().max().item():.3f} -> T256 {y3l.abs().max().item():.3f} "
+          f"(x{growth:.2f}); no_normaliser T256 {y2l.abs().max().item():.3f}")
+    check("const_normaliser differs from none", (y0 - y3).abs().max().item() > 1e-3,
+          f"max abs {(y0 - y3).abs().max().item():.3e}")
+    check("const_normaliser differs from no_normaliser", (y2 - y3).abs().max().item() > 1e-3,
+          f"max abs {(y2 - y3).abs().max().item():.3e}")
     check("convex_gate changes the output", (y0 - y1).abs().max().item() > 1e-2,
           f"delta {(y0 - y1).abs().max().item():.3e}")
     check("no_normaliser changes the output", (y0 - y2).abs().max().item() > 1e-2,

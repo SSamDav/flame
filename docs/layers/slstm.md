@@ -83,3 +83,42 @@ hidden state fed back into the gates, so this arm confounds *expressivity* with
 is consistent with either explanation, and lr was not re-tuned for the ablation arms. A
 "scale-only" control (divide by a constant instead of the running `n`) would separate them
 and has **not** been run.
+
+### Scale control: is it the ratio or the magnitude? (2026-12-22)
+
+`no_normaliser` drops `h = o * c / n` for `h = o * c`, which changes two things at once:
+the state-dependent **ratio** (expressivity) and the **magnitude** of `h`, which is what
+feeds back into the gates through `recurrent_weight` (conditioning). `const_normaliser`
+divides by the running mean of `n` (detached) instead of `n_t`: same order of magnitude,
+no ratio, no gradient through the divisor.
+
+modular-addition, 12,500 steps, lr 1e-2, seed 42, one variable at a time:
+
+| arm | h | exact | val loss |
+|---|---|---|---|
+| `none` (real sLSTM) | `o * c / n` | **1.0000** | 2.0e-06 |
+| `convex_gate` | `i`,`f` = sigmoid, `o * c / n` | **1.0000** | 2.3e-05 |
+| `const_normaliser` | `o * c / mean(n)` | 0.0463 | 0.529 |
+| `no_normaliser` | `o * c` | 0.0000 | 2.85 |
+
+State measured on the trained checkpoints (`tools/probe_slstm_state.py`, mean over a fixed
+random batch, both layers):
+
+| arm | mean abs(h) | **max abs(h)** | mean abs(c)/n |
+|---|---|---|---|
+| `none` | 0.25 / 0.26 | **0.99** | 0.61 |
+| `convex_gate` | 0.27 / 0.27 | **1.00** | 0.60 |
+| `const_normaliser` | 0.62 / 0.36 | **5.49** | 0.14 |
+| `no_normaliser` | 3.40 / 3.72 | **75.3** | 0.86 |
+
+Two readings, and the second is the one that matters:
+
+1. The unnormalised arm really is badly conditioned -- `h` reaches 75 where the real arm
+   is bounded by 1 by construction, so "the state blows up" is not a guess.
+2. **Boundedness alone does not buy the result.** `const_normaliser` keeps `h` within
+   ~5 and still lands at 0.046 (token 0.757): better than unnormalised, nowhere near
+   solving. The active ingredient is the **state-dependent ratio `c/n`**, not the scale.
+
+Confirms and extends the first ablation: the exponential gate is dispensable, the
+normalised state is not. Caveat that stays open: lr was not re-tuned per arm, so 0.046 is
+not a tuned ceiling for `const_normaliser`.

@@ -124,7 +124,7 @@ def naive_recurrent_slstm(
 
 
 # ------------------------------------------------------------------- ablation loop
-_ABLATIONS = ("none", "convex_gate", "no_normaliser")
+_ABLATIONS = ("none", "convex_gate", "no_normaliser", "const_normaliser")
 
 
 def slstm_torch_recurrence(
@@ -148,6 +148,12 @@ def slstm_torch_recurrence(
     convex_gate      i = sigmoid(ri), f = sigmoid(rf): the minGRU/GRU gate
                      family, state still normalised by n (m becomes unused)
     no_normaliser    exp gate kept, h = o * c, i.e. the state is unnormalised
+    const_normaliser exp gate kept, h = o * c / mean(n so far), the mean detached.
+                     Scale control for no_normaliser: the magnitude of h stays
+                     bounded like the real arm, but the divisor no longer carries
+                     the state, so expressivity and conditioning stop being
+                     confounded. Partially normalising SSMs also keep the gates
+                     bounded-seeming; see docs/layers/slstm.md.
     ================ =====================================================
     """
     if ablation not in _ABLATIONS:
@@ -161,6 +167,7 @@ def slstm_torch_recurrence(
     else:
         hh, c, n, m = (s.float() for s in initial_state)
     ys = []
+    n_run, n_cnt = None, 0
     for k in range(t):
         ri, rf, rz, ro = (x[:, k] + torch.einsum("bhk,hgkj->bghj", hh, w)).unbind(1)
         logf = nn.functional.logsigmoid(rf)
@@ -172,7 +179,18 @@ def slstm_torch_recurrence(
         c = f * c + i * torch.tanh(rz)
         n = f * n + i
         m = m_new
-        hh = torch.sigmoid(ro) * c if ablation == "no_normaliser" else torch.sigmoid(ro) * c / n
+        if ablation == "no_normaliser":
+            hh = torch.sigmoid(ro) * c
+        elif ablation == "const_normaliser":
+            # scale control: divide by the running mean of n, detached. Same magnitude
+            # as the real arm asymptotically, no state-dependent ratio, no gradient
+            # through the divisor.
+            n_cnt += 1
+            n_det = n.detach()
+            n_run = n_det if n_run is None else n_run + (n_det - n_run) / n_cnt
+            hh = torch.sigmoid(ro) * c / n_run.clamp(min=1e-6)
+        else:
+            hh = torch.sigmoid(ro) * c / n
         ys.append(hh)
     y = torch.stack(ys, 1).to(odtype) if ys else x.new_empty(b, 0, h, d, dtype=odtype)
     final = (hh, c, n, m) if output_final_state else None

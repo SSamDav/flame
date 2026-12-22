@@ -57,9 +57,12 @@ class SLSTMConfig(PretrainedConfig):
         self.mixer_norm = mixer_norm
         # mechanism ablation (see docs/layers/slstm.md): "none" is the real sLSTM,
         # "convex_gate" replaces the exponential input gate with a sigmoid,
-        # "no_normaliser" drops the division by the state normaliser n_t.
-        if slstm_ablation not in ("none", "convex_gate", "no_normaliser"):
-            raise ValueError(f"slstm_ablation must be none|convex_gate|no_normaliser, got {slstm_ablation!r}")
+        # "no_normaliser" drops the division by the state normaliser n_t,
+        # "const_normaliser" divides by the running mean of n instead (scale control:
+        # keeps the magnitude of h bounded but removes the state-dependent ratio).
+        _allowed = ("none", "convex_gate", "no_normaliser", "const_normaliser")
+        if slstm_ablation not in _allowed:
+            raise ValueError(f"slstm_ablation must be one of {_allowed}, got {slstm_ablation!r}")
         self.slstm_ablation = slstm_ablation
         self.slstm_bias = slstm_bias
 
