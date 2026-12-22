@@ -246,6 +246,10 @@ class MLSTMMixer(nn.Module):
         else:
             y, final = mlstm_recurrence(q, k, v, igate, fgate, init=init, mask=mask, stab=self.stab)
 
+        # chunk_gla returns fp32 regardless of the input dtype, but the eval/convert path
+        # casts the module to bf16; align before the per-head norm (no-op during training)
+        if y.dtype != self.out_norm.weight.dtype:
+            y = y.to(self.out_norm.weight.dtype)
         y = self.out_norm(y).reshape(B, T, self.dim)
         y = self.o_proj(y)
         attentions = None if not output_attentions else ()
