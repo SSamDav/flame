@@ -271,6 +271,45 @@ Run with `bash train_lr_sweep_best.sh --commands commands_baselines.txt --lrs 1e
 - **data**: datasets download at start of run; only `zaydzuhri/multi-recall` is cached
   locally today (the other three tier-0 tasks will download).
 
+## `parallel_fusion`: wiring, not parameters (2026-12-22)
+
+`LSTMConfig.parallel_fusion` (default `False`) makes an attention block read the residual that
+entered the **previous** block instead of the one it receives. For LSTM -> attention:
+
+    u = x + LSTM(N1(x))
+    serial    out = u + Attention(N2(u))
+    parallel  out = u + Attention(N2(x))
+
+Same two residual additions, same modules, same shapes: the parameter difference between the
+arms is zero by construction. `configs/lstm_attn_nope_2l_parallel_1M.json` differs from the
+serial config in exactly one key.
+
+Two things that would silently break it:
+
+* `LSTMBlock.forward` takes `attn_input` as a **keyword-only** argument. The
+  gradient-checkpointing path calls the block positionally; a new positional parameter would
+  shift every argument after it.
+* `LSTMBlock.is_attention` is derived at construction (`not isinstance(self.attn, LSTMMixer)`)
+  rather than re-read from `config.attn`, so the wiring decision lives in one place.
+
+Before any run, `python -m tools.with_sdpa tools.test_parallel_fusion` checks 11 things: equal
+parameter counts (91328), identical `state_dict` shapes, a strict load of the serial weights
+into the parallel arm, the serial forward against a reference written from the formula
+(0.00e+00), the parallel forward against its reference (0.00e+00), that the switch moves the
+output, and that cached generation equals uncached for both arms. The serial reference exists
+so a future edit cannot quietly change the arm that all of H11 rests on.
+
+## LR optima here are order-dependent (2026-12-22)
+
+The hybrid family does not have a single best learning rate. At 4 layers on counting, `lgga`
+gains 0.11 going from 1e-2 to 1e-3 (0.3917 -> 0.5012) while `ggla` is flat (0.5453 -> 0.5205).
+So "the hybrid peaks at 1e-2", read off the 2-layer arm and `ggla`, does not generalise.
+
+The same sweep reopened a claim that had been withdrawn: the counting depth effect is
+LR-dependent, not absent. The 2-layer sits at 0.3479 at 1e-3 against 0.5012/0.5205 for the
+4-layer orders, a +0.15/+0.17 gap where the 2-layer's own seed spread is 0.04 wide -- but at
+1e-2 the ranges overlap. Record the LR next to any depth comparison in this suite.
+
 ## The branch has more than one writer (2026-12-22)
 
 `origin/tasklets` is not only written from this machine. A `git push` failed with
