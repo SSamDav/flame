@@ -45,6 +45,10 @@ class LSTMBlock(nn.Module):
                 layer_idx=layer_idx,
                 bias=config.lstm_bias,
             )
+        # Which mixer this block ended up with. Read by the parallel-fusion wiring, which only
+        # rewires attention blocks; deriving it here keeps that decision in one place instead
+        # of re-deriving it from config.attn in the model.
+        self.is_attention = not isinstance(self.attn, LSTMMixer)
 
     def forward(
         self,
@@ -53,10 +57,17 @@ class LSTMBlock(nn.Module):
         past_key_values=None,
         output_attentions: bool = False,
         use_cache: bool = False,
+        *,
+        attn_input: Optional[torch.Tensor] = None,
         **kwargs: Unpack[Any],
     ) -> Tuple[torch.Tensor, Optional[Tuple[torch.Tensor, torch.Tensor]]]:
+        # attn_input is keyword-only on purpose: the gradient-checkpointing path below calls
+        # this block positionally, and an extra positional parameter would silently shift it.
+        # Parallel fusion: read the norm of the *other* tensor, but keep this block's own
+        # residual. Everything else -- norms, parameters, residual count -- is unchanged.
         residual = hidden_states
-        hidden_states = self.attn_norm(hidden_states)
+        read_from = hidden_states if attn_input is None else attn_input
+        hidden_states = self.attn_norm(read_from)
         hidden_states, attentions, present = self.attn(
             hidden_states=hidden_states,
             attention_mask=attention_mask,
@@ -180,9 +191,20 @@ class LSTMModel(LSTMPreTrainedModel):
         all_attns = () if output_attentions else None
         next_cache = [] if use_cache else None
 
+        # Parallel fusion needs the residual that entered the previous block, so carry it
+        # across iterations. prev_block_input is None on the first layer, where there is no
+        # previous block to read from.
+        prev_block_input = None
+        parallel_fusion = bool(getattr(self.config, "parallel_fusion", False))
+
         for layer_idx, layer in enumerate(self.layers):
             if output_hidden_states:
                 all_hidden_states += (hidden_states,)
+
+            block_input = hidden_states
+            attn_input = (prev_block_input
+                          if parallel_fusion and layer.is_attention and prev_block_input is not None
+                          else None)
 
             layer_past = None
             if past_key_values is not None and layer_idx < len(past_key_values):
@@ -196,6 +218,7 @@ class LSTMModel(LSTMPreTrainedModel):
                     layer_past,
                     output_attentions,
                     use_cache,
+                    attn_input=attn_input,
                     **kwargs,
                 )
             else:
@@ -205,10 +228,12 @@ class LSTMModel(LSTMPreTrainedModel):
                     past_key_values=past_key_values,
                     output_attentions=output_attentions,
                     use_cache=use_cache,
+                    attn_input=attn_input,
                     **kwargs,
                 )
 
             hidden_states = layer_outputs[0]
+            prev_block_input = block_input
 
             if use_cache:
                 layer_present = layer_outputs[2 if output_attentions else 1]

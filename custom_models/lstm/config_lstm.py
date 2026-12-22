@@ -29,6 +29,7 @@ class LSTMConfig(PretrainedConfig):
         fuse_cross_entropy: bool = True,
         vocab_size: int = 32000,
         lstm_bias: bool = True,
+        parallel_fusion: bool = False,
         attn: Optional[dict] = None,
         **kwargs,
     ):
@@ -50,6 +51,14 @@ class LSTMConfig(PretrainedConfig):
         self.vocab_size = vocab_size
 
         self.lstm_bias = lstm_bias
+
+        # Parallel (Hymba-style) fusion: an attention block reads the residual that entered
+        # the *previous* block instead of the one it receives. For LSTM -> attention that is
+        # u = x + LSTM(N1(x)); serial out = u + Attention(N2(u)); parallel out = u + Attention(N2(x)).
+        # Same two residual additions and the same parameters either way -- only the wiring
+        # changes, so the parameter count difference between the arms is zero by construction.
+        # Default False: every existing serial config keeps its exact previous behaviour.
+        self.parallel_fusion = parallel_fusion
 
         super().__init__(
             pad_token_id=pad_token_id,
