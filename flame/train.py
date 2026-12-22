@@ -44,6 +44,40 @@ from flame.models.pipeline_fla import pipeline_fla
 from flame.tools.utils import get_nparams_and_flops
 
 
+def _reinit_fla_mixers(model) -> None:
+    """Re-run fla's constructor-time weight init after ``to_empty``.
+
+    fla marks every module (and, in rwkv6/rwkv7, every parameter) inside its mixers with
+    ``_in_rwkv_module = True`` and its ``_init_weights`` deliberately *skips* them
+    (``fla/models/rwkv7/modeling_rwkv7.py:240,248``), because the mixer's own
+    ``_initialize_weights`` is supposed to have run in ``__init__``
+    (``fla/layers/rwkv7.py:146-147``). We build the model under ``torch.device("meta")``, so
+    that call is a no-op, and ``post_init()`` then leaves those tensors at whatever
+    ``to_empty`` put there -- zeros. Measured on ``configs/rwkv7_1M.json``: 101,184 of 147,520
+    parameters (68.6%) were never initialised. An all-zero mixer gives zero gradient through
+    itself: a dead fixed point, which is why every rwkv7 run emitted ``o_proj == 0``.
+
+    Calling the mixer init here is the only route: fla's ``isinstance(module, nn.Parameter)``
+    branch is unreachable from ``Module.apply``, and merely clearing ``_in_rwkv_module``
+    leaves the ``x_*``/``k_k``/``k_a``/``r_k`` parameters at zero. Children first, because
+    each ``_initialize_weights`` sets ``_is_hf_initialized`` on the modules it visits and
+    would make a later, deeper init a no-op (the LoRA weights must land before the
+    attention's ``set_bias_value`` pass).
+    """
+    owners = [
+        m for m in model.modules()
+        if callable(getattr(m, "_initialize_weights", None))
+        and "_initialize_weights" in type(m).__dict__
+    ]
+    if not owners:
+        return
+    for m in reversed(owners):  # deepest first
+        for sub in m.modules():
+            sub._is_hf_initialized = False
+        with torch.no_grad():
+            m.apply(m._initialize_weights)
+
+
 def build_tokenizer(job_config: JobConfig) -> AutoTokenizer:
     return AutoTokenizer.from_pretrained(job_config.model.tokenizer_path)
 
@@ -365,6 +399,7 @@ def main(job_config: JobConfig):
             # apply SPMD-style PT-D techniques
             train_spec.parallelize_fn(m, world_mesh, parallel_dims, job_config)
             m.to_empty(device=init_device)
+            _reinit_fla_mixers(m)
             with torch.no_grad():
                 m.post_init()
             m.train()
@@ -375,6 +410,7 @@ def main(job_config: JobConfig):
         # apply PT-D Tensor Parallel, activation checkpointing, torch.compile, Data Parallel
         train_spec.parallelize_fn(model, world_mesh, parallel_dims, job_config)
         model.to_empty(device=init_device)
+        _reinit_fla_mixers(model)
         with torch.no_grad():
             model.post_init()
         model.train()
