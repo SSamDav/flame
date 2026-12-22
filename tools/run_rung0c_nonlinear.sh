@@ -23,7 +23,7 @@ LRS="1e-4 1e-3 1e-2"
 STAGE1_TASK=modular-addition
 STAGE2_TASKS="flip-flop multi-recall"
 # arm = config basename; a missing config means that layer is not implemented yet -> skipped loudly
-ARMS="slstm mlstm mingru mingru_vanilla"
+ARMS="slstm_2l mlstm_2l mingru_2l mingru_vanilla_2l"
 VALLOSS=/tmp/rung0c_valloss.txt
 FAIL=0
 : > "$VALLOSS"
