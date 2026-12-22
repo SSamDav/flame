@@ -49,6 +49,6 @@ __pycache__
 # flywheel: the graph DB is local-only, never tracked
 .flywheel/
 
-# tasklets: keep the result tables, exp/ dumps stay out
-results/*
-!results/*.csv
+# tasklets: results/ stays out entirely -- the CSVs are generated output and the evidence
+# record is the Flywheel nodes. (This used to re-include results/*.csv; that was wrong.)
+results/
