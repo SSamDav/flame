@@ -1,2 +1,0 @@
-model_name,task,dataset_name,split,batch_size,max_samples,device,dtype,revision,num_samples,num_labeled_tokens,primary_metric,primary_accuracy,token_accuracy,exact_match_accuracy,seed
-/home/ssamdav/Documents/code/flame/exp/precond-gdn-attn-nope-2l-1M-1M-multi-recall/128.seqlen1024.context1024.warmup1250.update1.steps12500.cosine.lr1e-3,multi_recall,zaydzuhri/multi-recall,test,16,,cuda,bfloat16,,3000,96000,query_exact_match,0.998667,0.999958,0.998667,

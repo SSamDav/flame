@@ -1,2 +1,0 @@
-model_name,task,dataset_name,split,batch_size,max_samples,device,dtype,revision,num_samples,num_labeled_tokens,primary_metric,primary_accuracy,token_accuracy,exact_match_accuracy
-exp/fix-transformer-lr1e-4-seed42-1M-flip-flop/128.seqlen1024.context1024.warmup1250.update1.steps12500.cosine.lr1e-4,flip_flop,zaydzuhri/flip-flop,test,16,,cuda,bfloat16,,3000,45905,labeled_token_accuracy,0.948764,0.948764,0.321333
