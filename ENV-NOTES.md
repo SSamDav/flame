@@ -271,6 +271,27 @@ Run with `bash train_lr_sweep_best.sh --commands commands_baselines.txt --lrs 1e
 - **data**: datasets download at start of run; only `zaydzuhri/multi-recall` is cached
   locally today (the other three tier-0 tasks will download).
 
+## Evaluating a run needs a convert first (2026-12-22)
+
+`tasklets.evaluate` loads the tokenizer from `--model-name`, i.e. from the run directory itself
+(`AutoTokenizer.from_pretrained(args.model_name)`). Two entry paths behave differently:
+
+- the paper's `train.sh` copies the code next to the run and a previous conversion leaves
+  `config.json` + `tokenizer.json` in the run dir, so a bare evaluate works;
+- the **shim entry** (`torchrun -m tools.train_sdpa`, used for `transformer` and `samba`) copies
+  nothing, so a bare evaluate dies with *"You need to have sentencepiece or tiktoken installed to
+  convert a slow tokenizer to a fast one"*.
+
+Cost of getting this wrong: 9 of 27 coverage evals were lost silently -- the `||` branch just
+logged `FAIL` and the loop moved on. Always convert before evaluating, for any family that needs
+the shim:
+
+    .venv/bin/python -m tools.with_sdpa flame.utils.convert_dcp_to_hf --path "$run" --step -1 \
+      --config configs/<arch>_1M.json --tokenizer zaydzuhri/tasklets_tokenizer_256
+    .venv/bin/python -m tools.with_sdpa tasklets.evaluate --model-name "$run" --task <task> \
+      --dataset-name zaydzuhri/<slug> --split test --device cuda --dtype bfloat16 \
+      --results-csv results/<arch>_lr<lr>_seed<seed>__<slug>.csv
+
 ## Launching runs: `exp-run`, and no wandb (2026-12-19, owner's instruction)
 
 Two owner instructions drive this section: every training run goes through `exp-run` (the
