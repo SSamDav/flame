@@ -29,6 +29,7 @@ class GRUConfig(PretrainedConfig):
         fuse_cross_entropy: bool = True,
         vocab_size: int = 32000,
         gru_bias: bool = True,
+        attn: Optional[dict] = None,
         **kwargs,
     ):
         self.hidden_size = hidden_size
@@ -57,3 +58,11 @@ class GRUConfig(PretrainedConfig):
             tie_word_embeddings=tie_word_embeddings,
             **kwargs,
         )
+
+        # hybrid support: a dict of fla attention specs assigns those layers to standard
+        # attention (rope_theta: null -> NoPE through tools/sdpa_attn_compat.py).
+        if attn is not None:
+            from fla.models.configuration_utils import parse_attention_config
+            self.attn = parse_attention_config(attn, num_hidden_layers=num_hidden_layers)
+        else:
+            self.attn = None

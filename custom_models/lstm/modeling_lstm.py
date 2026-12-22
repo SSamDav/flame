@@ -16,6 +16,7 @@ from transformers.utils import logging
 from transformers.utils.deprecation import deprecate_kwarg
 
 from fla.modules import FusedCrossEntropyLoss, FusedLinearCrossEntropyLoss
+from fla.models.modeling_utils import get_attention
 from fla.modules import RMSNorm
 
 from .config_lstm import LSTMConfig
@@ -36,11 +37,14 @@ class LSTMBlock(nn.Module):
         self.layer_idx = layer_idx
 
         self.attn_norm = (RMSNorm if config.fuse_norm else nn.RMSNorm)(config.hidden_size, eps=config.norm_eps)
-        self.attn = LSTMMixer(
-            hidden_size=config.hidden_size,
-            layer_idx=layer_idx,
-            bias=config.lstm_bias,
-        )
+        # hybrid support: layers listed in config.attn use standard attention instead
+        self.attn = get_attention(config=config, layer_idx=layer_idx)
+        if self.attn is None:
+            self.attn = LSTMMixer(
+                hidden_size=config.hidden_size,
+                layer_idx=layer_idx,
+                bias=config.lstm_bias,
+            )
 
     def forward(
         self,
@@ -232,7 +236,9 @@ class LSTMModel(LSTMPreTrainedModel):
 
 
 class LSTMForCausalLM(LSTMPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = ["lm_head.weight"]
+    # transformers>=5.x iterates `_tied_weights_keys.keys()`, so this must be a mapping;
+    # these configs set tie_word_embeddings=False, so there is nothing tied.
+    _tied_weights_keys: dict = {}
 
     def __init__(self, config):
         super().__init__(config)

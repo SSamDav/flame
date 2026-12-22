@@ -273,7 +273,9 @@ class SBAModel(SBAPreTrainedModel):
 
 class SBAForCausalLM(SBAPreTrainedModel, GenerationMixin):
 
-    _tied_weights_keys = ["lm_head.weight"]
+    # transformers>=5.x iterates `_tied_weights_keys.keys()`, so this must be a mapping;
+    # these configs set tie_word_embeddings=False, so there is nothing tied.
+    _tied_weights_keys: dict = {}
 
     def __init__(self, config):
         super().__init__(config)
