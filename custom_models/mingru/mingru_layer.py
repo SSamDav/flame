@@ -50,8 +50,14 @@ def ieee_scan_signed(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 
 
 def _log_g(x: torch.Tensor) -> torch.Tensor:
-    """log g(x) for the paper's positivity activation g(x)=x+0.5 if x>=0 else sigmoid(x)."""
-    return torch.where(x >= 0, torch.log(x + 0.5), -F.softplus(-x))
+    """log g(x) for the paper's positivity activation g(x)=x+0.5 if x>=0 else sigmoid(x).
+
+    ``torch.where`` evaluates both branches, so the log must be clamped: with x < -0.5,
+    ``log(x + 0.5)`` is NaN and ``where``'s backward turns that into NaN * 0 = NaN, which
+    poisons every gradient (measured 2026-12-22, bf16 and fp32 alike once x goes below -0.5).
+    """
+    pos = torch.log(x.clamp(min=0.0) + 0.5)
+    return torch.where(x >= 0, pos, -F.softplus(-x))
 
 
 class MinGRUMixer(nn.Module):
@@ -87,17 +93,23 @@ class MinGRUMixer(nn.Module):
         if h0 is not None and h0.dim() == 3:  # accept (1, b, d) like LSTMMixer's past
             h0 = h0.reshape(b, -1) if h0.shape[0] == 1 else h0.squeeze(0)
         if self.variant == "log":
-            log_a, log_b = self._ab_log(k, h_tilde)
+            # The log-domain scan must run in fp32: in bf16 the cumsum of log a_t reaches
+            # ~-300 over the context and logcumsumexp(log_b - a_star) then overflows to inf,
+            # which turns the whole gradient into NaN (measured 2026-12-22: bf16 grad = nan,
+            # fp32 grad = 2.6e-02, same inputs). Autocast-safe: params stay in the model dtype.
+            out_dtype = k.dtype
+            scan_dtype = torch.float64 if k.dtype == torch.float64 else torch.float32
+            log_a, log_b = self._ab_log(k.to(scan_dtype), h_tilde.to(scan_dtype))
             if h0 is None:
                 log_h0 = torch.full((b, 1, d), float(torch.log(torch.tensor(_TINY))),
-                                    dtype=k.dtype, device=k.device)
+                                    dtype=scan_dtype, device=k.device)
             else:
-                log_h0 = torch.log(h0.clamp_min(_TINY)).unsqueeze(1)
+                log_h0 = torch.log(h0.to(scan_dtype).clamp_min(_TINY)).unsqueeze(1)
             # prepend h0 with a_star = 0, then take the inclusive prefix through it
             log_b_pad = torch.cat([log_h0, log_b], dim=1)
             a_star = torch.cat([torch.zeros_like(log_h0), torch.cumsum(log_a, dim=1)], dim=1)
             h = torch.exp(a_star[:, 1:] + torch.logcumsumexp(log_b_pad - a_star, dim=1)[:, 1:])
-            return h
+            return h.to(out_dtype)
         coeff, val = self._ab_signed(k, h_tilde)
         first = torch.zeros((b, 1, d), dtype=k.dtype, device=k.device) if h0 is None else h0.unsqueeze(1)
         a_pad = torch.cat([torch.ones_like(first), coeff], dim=1)
@@ -109,18 +121,20 @@ class MinGRUMixer(nn.Module):
         b, t, d = k.shape
         mask = attention_mask.to(dtype=k.dtype, device=k.device)
         if self.variant == "log":
-            log_h = None if h0 is None else torch.log(h0.clamp_min(_TINY))
+            out_dtype = k.dtype
+            sd = torch.float64 if k.dtype == torch.float64 else torch.float32
+            log_h = None if h0 is None else torch.log(h0.to(sd).clamp_min(_TINY))
             if log_h is None:
                 log_h = torch.full((b, d), float(torch.log(torch.tensor(_TINY))),
-                                   dtype=k.dtype, device=k.device)
+                                   dtype=sd, device=k.device)
             outs = []
             for i in range(t):
-                log_a, log_b = self._ab_log(k[:, i], h_tilde[:, i])
+                log_a, log_b = self._ab_log(k[:, i].to(sd), h_tilde[:, i].to(sd))
                 nxt = torch.logaddexp(log_a + log_h, log_b)
                 m = mask[:, i].unsqueeze(-1)
                 log_h = m * nxt + (1 - m) * log_h
                 outs.append(log_h)
-            return torch.exp(torch.stack(outs, dim=1))
+            return torch.exp(torch.stack(outs, dim=1)).to(out_dtype)
         h = torch.zeros((b, d), dtype=k.dtype, device=k.device) if h0 is None else h0
         outs = []
         for i in range(t):

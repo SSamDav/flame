@@ -49,3 +49,22 @@ mixed in a hybrid config exactly like `lstm_attn_nope_2l_1M.json`).
 
 ## Status
 Implemented and numerically verified. **Not trained on any tasklet** and not committed.
+
+## Two bugs found by running it (2026-12-22)
+
+1. **NaN gradients killed the log-space arm silently.** `_log_g` used
+   `torch.where(x >= 0, torch.log(x + 0.5), -softplus(-x))`; `where` evaluates both branches, so
+   `log(x + 0.5)` is NaN for `x < -0.5` and its backward turns that into `NaN * 0 = NaN`. The first
+   rung-0c run of `mingru_2l` sat at **ln(292) = 5.6758 for all three lrs** with token accuracy exactly
+   0.0000 — the same signature rwkv7 showed. Measured: bf16 grad = NaN, fp32 grad = 2.6e-02 for the
+   same inputs, and the vanilla variant (which never calls `_log_g`) trained fine, which excluded the
+   task and the trainer. Fixed with `x.clamp(min=0.0)` inside the log.
+2. **The log scan must not run in bf16**: `cumsum(log a_t)` reaches -208 over T=1024 and
+   `logcumsumexp(log_b - a_star)` then overflows. The scan now runs in fp32 (fp64 if the input is
+   fp64, which the reference test needs).
+
+After both fixes the arm trains: 5.6758 -> 2.1724 at lr 1e-4 by step 12,500.
+### Gotcha when re-running
+`train.sh` with `--checkpoint.load_step -1` **resumes from whatever checkpoint is already in the
+output folder and does zero steps**. The first re-run produced "results" identical to the broken run
+because of it. Delete (or move) the `exp/` directory for that run before retraining.
