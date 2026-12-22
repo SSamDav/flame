@@ -271,6 +271,30 @@ Run with `bash train_lr_sweep_best.sh --commands commands_baselines.txt --lrs 1e
 - **data**: datasets download at start of run; only `zaydzuhri/multi-recall` is cached
   locally today (the other three tier-0 tasks will download).
 
+## The branch has more than one writer (2026-12-22)
+
+`origin/tasklets` is not only written from this machine. A `git push` failed with
+*"remote contains work that you do not have locally"* on a branch that had been pushed minutes
+earlier: the remote carried `b67ea88 rwkv7: the init bug, the fix, and the post-fix numbers`,
+committed elsewhere.
+
+`git fetch origin` first, then look at both sides before integrating:
+
+    git log --oneline HEAD..origin/tasklets       # what it has and I do not
+    git log --oneline origin/tasklets..HEAD       # what I have and it does not
+    git diff --name-only origin/tasklets...HEAD   # do the file sets even overlap?
+
+Rebase, keeping a backup ref first, and only when the file sets are disjoint -- a rebase that
+would touch the same file as the other writer needs a human decision, not a default:
+
+    git branch backup-pre-rebase-<date>
+    git rebase origin/tasklets
+    git push origin tasklets
+
+That rebase was clean (the remote commit touched only `docs/layers/`), and it is the shape to
+expect: another session documents layers while this one runs experiments, so the two rarely
+collide -- but a push that is never preceded by a fetch will keep failing.
+
 ## Evaluating a run needs a convert first (2026-12-22)
 
 `tasklets.evaluate` loads the tokenizer from `--model-name`, i.e. from the run directory itself
