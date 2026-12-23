@@ -77,6 +77,23 @@ VARIANTS = {
         "csv": "lstm_mlp_nope_2l",
         "dest": "commands_lstm_mlp_nope.txt",
     },
+    # What the owner actually asked for, after two rounds of me guessing wrong (2026-12-23):
+    #     layer 0:  u = x + LSTM_mixer(RMSNorm(x));  y = u + SwiGLU(RMSNorm(u))
+    #     layer 1:  v = y + Attention(RMSNorm(y));   z = v + SwiGLU(RMSNorm(v))
+    # The transformer's block at both depths, with the LSTM in layer 0's attention slot and
+    # the attention left in layer 1, and no rotary. This is the cleanest ablation against
+    # transformer_1M there is: same blocks, same order, same MLP width, and the whole
+    # difference is layer 0's mixer (189,760 vs 168,768 = +20,992 = LSTM 37,376 - attention
+    # 16,384). tools/test_lstm_attn_mlp_stack.py proves it by equivalence -- attention back in
+    # layer 0's slot plus transformer_1M's weights gives logits 0.00e+00.
+    "la_mlp": {
+        "arms": (
+            ("nope", "configs/hybrid2l_la_mlp_nope_1M.json"),
+        ),
+        "slug": "lstm-attn-mlp-2l",
+        "csv": "lstm_attn_mlp_nope_2l",
+        "dest": "commands_lstm_attn_mlp_nope.txt",
+    },
     "rope": {
         "arms": (
             ("serial", "configs/lstm_attn_rope_2l_1M.json"),
