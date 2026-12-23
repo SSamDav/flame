@@ -140,6 +140,33 @@ VARIANTS = {
         "csv": "attn_lstm_nope_2l",
         "dest": "commands_attn_lstm_nope.txt",
     },
+    # Flywheel node 6011f159 (owner's request, 2026-12-23 14:23). Smeared keys in the
+    # attention block of [attention + SwiGLU] -> bare LSTM:
+    #
+    #     K'_t = g_h * K_t + (1 - g_h) * K_{t-1},      g_h = sigmoid(a_h)
+    #
+    # one learned scalar per KV head, so the candidate is 140,546 against the control's
+    # 140,544. The node asks for a *concurrent* reproduction of the unchanged architecture as
+    # the comparator, so the control is its own sweep here, not the 13:00 run of the same
+    # config. Two separate commands files on purpose: tools/run_and_eval_sweep.py writes
+    # results/{prefix}_lr{lr}_seed{seed}__{task}.csv without the arm in the name, so a single
+    # file holding both arms would have them overwrite each other's CSVs.
+    "smearedk_ctrl": {
+        "arms": (
+            ("ctrl", "configs/hybrid2l_al_mlp0_nope_1M.json"),
+        ),
+        "slug": "smearedk",
+        "csv": "smearedk",
+        "dest": "commands_smearedk_ctrl.txt",
+    },
+    "smearedk_cand": {
+        "arms": (
+            ("cand", "configs/hybrid2l_al_mlp0_smearedk_nope_1M.json"),
+        ),
+        "slug": "smearedk",
+        "csv": "smearedk",
+        "dest": "commands_smearedk_cand.txt",
+    },
     "rope": {
         "arms": (
             ("serial", "configs/lstm_attn_rope_2l_1M.json"),

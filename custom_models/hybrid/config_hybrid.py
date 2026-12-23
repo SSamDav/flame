@@ -56,6 +56,10 @@ class HybridConfig(LSTMConfig):
         # so an empty list means no layer gets one. The distinction matters because a flag that
         # applies to every layer cannot express the mirror stack the owner asked for.
         block_mlp_layers: Optional[List[int]] = None,
+        # induction-head style smear on K in every attention layer: K'_t = g_h K_t +
+        # (1 - g_h) K_{t-1}, one learned scalar per head (Flywheel node 6011f159).
+        # Costs one parameter per KV head and leaves every other block untouched.
+        smeared_keys: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -74,6 +78,7 @@ class HybridConfig(LSTMConfig):
         self.mlp_intermediate_size = mlp_intermediate_size
         self.block_mlp = block_mlp
         self.block_mlp_layers = block_mlp_layers
+        self.smeared_keys = smeared_keys
 
         self.mixer_types = self._resolve_mixer_types(mixer_types)
 

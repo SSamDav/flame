@@ -23,6 +23,7 @@ from custom_models.lstm.modeling_lstm import LSTMForCausalLM, LSTMModel, LSTMPre
 from custom_models.lstm.lstm_layer import LSTMMixer
 
 from .config_hybrid import HybridConfig
+from .smeared_keys import install_smeared_keys
 
 
 class SwiGLUMixer(nn.Module):
@@ -74,6 +75,8 @@ class HybridBlock(nn.Module):
                     f"layer {layer_idx} is declared 'attn' but attn.layers does not list it; "
                     "mixer_types and attn.layers must agree"
                 )
+            if getattr(config, "smeared_keys", False):
+                install_smeared_keys(self.attn)
         elif self.layer_type == "lstm":
             self.attn = LSTMMixer(
                 hidden_size=config.hidden_size,
