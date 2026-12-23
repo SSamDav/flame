@@ -37,6 +37,9 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 MIXER_COST = {"lstm": 37376, "attn": 16384}   # at hidden 64 with 2 heads
 MLP_COST = 49152                              # GatedMLP, intermediate 256
 NORM_COST = 64
+# a layer's block MLP costs its own pre-norm as well, and a layer without one has only the
+# mixer's norm -- which is why "one MLP fewer" is -49,216 and not -49,152
+MLP_BLOCK = MLP_COST + NORM_COST
 FAILED = []
 
 
@@ -64,19 +67,24 @@ def run(config_path):
     print(f"=== {config_path}  (device {DEVICE})")
     cfg, model = build(config_path)
     mixers = list(cfg.mixer_types)
-    block_mlp = bool(getattr(cfg, "block_mlp", False))
-    print(f"  mixer_types={mixers} block_mlp={block_mlp} attn.layers={cfg.attn['layers']}")
+    # the block MLP can be switched on for every layer (block_mlp) or named layer by layer
+    # (block_mlp_layers), and the two are not equivalent -- a flag that applies to all layers
+    # cannot express "MLP in layer 0, bare mixer in layer 1"
+    named = getattr(cfg, "block_mlp_layers", None)
+    mlp_layers = (list(range(cfg.num_hidden_layers)) if bool(getattr(cfg, "block_mlp", False))
+                  else []) if named is None else list(named)
+    print(f"  mixer_types={mixers} mlp_layers={mlp_layers} attn.layers={cfg.attn['layers']}")
     for i, layer in enumerate(model.model.layers):
         print(f"  layer{i}: " + " | ".join(
             f"{n}:{type(m).__name__}" for n, m in layer.named_children()))
 
     # ------------------------------------------------- 1. the block, in the declared order
-    want_children = ["attn_norm", "attn"] + (["mlp_norm", "mlp"] if block_mlp else [])
     for i, layer in enumerate(model.model.layers):
         kids = [n for n, _ in layer.named_children()]
         got = type(layer.attn).__name__
         want = {"lstm": "LSTMMixer", "attn": "Attention"}[mixers[i]]
-        check(f"layer {i} is {'norm, ' + want + (', norm, SwiGLU' if block_mlp else '')}",
+        want_children = ["attn_norm", "attn"] + (["mlp_norm", "mlp"] if i in mlp_layers else [])
+        check(f"layer {i} is norm, {want}" + (", norm, SwiGLU" if i in mlp_layers else ", and nothing else"),
               kids == want_children and got == want, f"children={kids} mixer={got}")
 
     # ------------------------------------------------------------------- 2. it is NoPE
@@ -91,6 +99,10 @@ def run(config_path):
     transformer = build("configs/transformer_1M.json")[1]
     raw = json.loads((REPO / config_path).read_text())
     raw["mixer_types"] = ["attn"] * cfg.num_hidden_layers
+    # the twin is the *transformer*, so it needs an MLP in every layer too -- leaving
+    # block_mlp_layers at [0] would compare against a different block, not against the transformer
+    raw["block_mlp"] = True
+    raw.pop("block_mlp_layers", None)
     raw["attn"] = dict(raw["attn"], layers=list(range(cfg.num_hidden_layers)), rope_theta=10000.0)
     twin = build(raw)[1]
     missing = twin.load_state_dict(transformer.state_dict(), strict=False)
@@ -116,7 +128,7 @@ def run(config_path):
             h = h + layer.attn(hidden_states=layer.attn_norm(h), attention_mask=None,
                                past_key_values=None, use_cache=False,
                                output_attentions=False)[0]
-            if block_mlp:
+            if i in mlp_layers:
                 h = h + layer.mlp(layer.mlp_norm(h))
             steps.append(h)
         # the last hidden state carries the model's final norm, so the reference gets it too --
@@ -142,15 +154,19 @@ def run(config_path):
 
     # ------------------------------------------------------- 6. the price, from the config
     per = [sum(x.numel() for x in l.parameters()) for l in model.model.layers]
-    want_per = [2 * NORM_COST + MIXER_COST[m] + (MLP_COST if block_mlp else 0) for m in mixers]
+    want_per = [NORM_COST + MIXER_COST[m] + (MLP_BLOCK if i in mlp_layers else 0)
+                for i, m in enumerate(mixers)]
     total = sum(x.numel() for x in model.parameters())
     t_total = sum(x.numel() for x in transformer.parameters())
     check(f"layers are {want_per} and the model is {sum(want_per) + 37440:,}",
           per == want_per and total == sum(want_per) + 37440, f"layers {per} total {total:,}")
-    want_delta = sum(MIXER_COST[m] - MIXER_COST["attn"] for m in mixers)
-    check("the whole difference from transformer_1M is the mixers",
+    want_delta = (sum(MIXER_COST[m] - MIXER_COST["attn"] for m in mixers)
+                  + (len(mlp_layers) - cfg.num_hidden_layers) * MLP_BLOCK)
+    check("the whole difference from transformer_1M is the mixers and the block MLPs",
           total - t_total == want_delta,
-          f"{total:,} vs {t_total:,} ({total / t_total - 1:+.1%}); mixers cost {want_delta:+,}")
+          f"{total:,} vs {t_total:,} ({total / t_total - 1:+.1%}); "
+          f"mixers {sum(MIXER_COST[m] - MIXER_COST['attn'] for m in mixers):+,}, "
+          f"MLPs {(len(mlp_layers) - cfg.num_hidden_layers) * MLP_BLOCK:+,}")
 
     # ------------------------------------------- 7. block_mlp is off everywhere it was off
     for name in ("hybrid4l_lala_1M", "hybrid4l_lgga_1M", "hybrid4l_ggla_1M", "hybrid4l_ggga_1M"):

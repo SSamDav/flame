@@ -108,6 +108,22 @@ VARIANTS = {
         "csv": "attn_lstm_mlp_nope_2l",
         "dest": "commands_attn_lstm_mlp_nope.txt",
     },
+    # The mirror the owner settled on (2026-12-23, after choosing "layer 1 so LSTM, sem
+    # SwiGLU"): attention+SwiGLU first, then a bare LSTM with no MLP at all.
+    #     layer 0:  v = x + Attention(RMSNorm(x));   w = v + SwiGLU(RMSNorm(v))
+    #     layer 1:  u = w + LSTM_mixer(RMSNorm(w))
+    # 65,664 + 37,440 = 140,544, and it needs block_mlp_layers because block_mlp is a single flag
+    # for every layer and cannot say "MLP here but not there". Its clean partner is al_mlp
+    # (189,760): same mixers in the same order, one block MLP fewer, so the pair isolates the
+    # MLP in layer 1 -- -49,216, the MLP plus its pre-norm.
+    "al_mlp0": {
+        "arms": (
+            ("nope", "configs/hybrid2l_al_mlp0_nope_1M.json"),
+        ),
+        "slug": "attn-lstm-mlp0-2l",
+        "csv": "attn_lstm_mlp0_nope_2l",
+        "dest": "commands_attn_lstm_mlp0_nope.txt",
+    },
     "rope": {
         "arms": (
             ("serial", "configs/lstm_attn_rope_2l_1M.json"),

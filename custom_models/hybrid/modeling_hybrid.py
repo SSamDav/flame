@@ -110,7 +110,9 @@ class HybridBlock(nn.Module):
         # a transformer layer is attention + MLP in the same block; with block_mlp the same is
         # true here with the mixer in the attention slot, which is the ablation this exists for
         self.mlp = None
-        if config.block_mlp:
+        _layers = getattr(config, "block_mlp_layers", None)
+        _want_mlp = config.block_mlp if _layers is None else layer_idx in _layers
+        if _want_mlp:
             self.mlp_norm = (RMSNorm if config.fuse_norm else nn.RMSNorm)(config.hidden_size, eps=config.norm_eps)
             self.mlp = GatedMLP(
                 hidden_size=config.hidden_size,

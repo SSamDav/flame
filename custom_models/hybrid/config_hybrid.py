@@ -16,7 +16,7 @@ presence of an MLP, and the point of the sweep is the order of the mixers.
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from typing import List, Optional, Sequence
 
 from custom_models.lstm.config_lstm import LSTMConfig
 
@@ -51,6 +51,11 @@ class HybridConfig(LSTMConfig):
         # ablation -- "the transformer's block, with attention swapped for an LSTM" -- instead
         # of an alternating list of mixer layers.
         block_mlp: bool = False,
+        # ... or give it to named layers only, e.g. [0] for "the block with the MLP in layer 0
+        # and a bare mixer in layer 1". When set it decides on its own and block_mlp is ignored,
+        # so an empty list means no layer gets one. The distinction matters because a flag that
+        # applies to every layer cannot express the mirror stack the owner asked for.
+        block_mlp_layers: Optional[List[int]] = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -68,6 +73,7 @@ class HybridConfig(LSTMConfig):
         self.output_gate_activation = output_gate_activation
         self.mlp_intermediate_size = mlp_intermediate_size
         self.block_mlp = block_mlp
+        self.block_mlp_layers = block_mlp_layers
 
         self.mixer_types = self._resolve_mixer_types(mixer_types)
 
