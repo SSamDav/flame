@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The C experiment: does attention reading the pre-LSTM residual beat reading the post-LSTM one?
 
-Graph node `3f80e2cc` (Parallel LSTM and causal attention). One LSTM and one full causal NoPE
+Graph node `3f80e2cc` (Parallel LSTM and causal attention). One LSTM and one full causal
 attention mixer; the single change is what the attention reads:
 
     u = x + LSTM(N1(x))
@@ -15,9 +15,21 @@ by lowest validation loss, so the two arms are compared under one procedure.
 2 arms x 4 tier-0 tasks x 3 LRs x seed 42 = 24 runs. Both arms are run fresh in the same batch:
 the node requires *concurrent* serial controls, and the serial arm shares no results with the
 earlier LR-control runs (different job names, different result CSVs) so nothing is clobbered.
+
+Two position-encoding variants of the same pairing (rope added 2026-12-23, owner's request):
+
+  nope  `rope_theta: null` (the shim's NOPE_SENTINEL) -- the C run of 2026-12-22/23, rejected.
+  rope  `rope_theta: 10000.0`, the fla default the Transformer baseline actually trained with.
+
+The RoPE pair answers whether the parallel arm's collapse was an artefact of training with no
+positional encoding at all: C lost counting by 0.20 and never learned multi-recall under NoPE.
+RoPE adds no parameters, so the pairing stays exact (91,328 parameters in all four configs).
+
+Usage: python3 tools/make_parallel_fusion_commands.py [--variant nope|rope]
 """
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -27,14 +39,29 @@ sys.path.insert(0, str(REPO))
 
 from tools.tier0 import TIER0_TASKS  # noqa: E402
 
-ARMS = (
-    ("serial", "configs/lstm_attn_nope_2l_1M.json"),
-    ("parallel", "configs/lstm_attn_nope_2l_parallel_1M.json"),
-)
+VARIANTS = {
+    "nope": {
+        "arms": (
+            ("serial", "configs/lstm_attn_nope_2l_1M.json"),
+            ("parallel", "configs/lstm_attn_nope_2l_parallel_1M.json"),
+        ),
+        "slug": "lstm-attn-nope-2l",
+        "csv": "lstm_attn_nope_2l",
+        "dest": "commands_parallel_fusion.txt",
+    },
+    "rope": {
+        "arms": (
+            ("serial", "configs/lstm_attn_rope_2l_1M.json"),
+            ("parallel", "configs/lstm_attn_rope_2l_parallel_1M.json"),
+        ),
+        "slug": "lstm-attn-rope-2l",
+        "csv": "lstm_attn_rope_2l",
+        "dest": "commands_lstm_rope_fusion.txt",
+    },
+}
 LRS = ("1e-2", "1e-3", "1e-4")
 SEEDS = (42,)
 TEMPLATE = "commands_baselines.txt"
-DEST = "commands_parallel_fusion.txt"
 
 
 def template_line() -> str:
@@ -44,14 +71,15 @@ def template_line() -> str:
     raise SystemExit(f"no usable template in {TEMPLATE}")
 
 
-def rewrite(line: str, arm: str, config: str, seed: int, lr: str, slug: str) -> str:
+def rewrite(line: str, arm: str, config: str, seed: int, lr: str, slug: str, prefix: str,
+            csv: str) -> str:
     task = slug.replace("-", "_")
     out = re.sub(r"--lrs [0-9eE.,+-]+", f"--lrs {lr}", line)
     # No lr in the job name: exp_run_baselines.with_lr() rewrites the first match of
     # /lr[0-9eE.+-]+/ in the folder, so "-lr1e-2-1M-" would lose its "-1". Left out, the lr is
     # appended to the version dir as ".lr<lr>".
     out = re.sub(r"--job\.dump_folder exp/[^ ]+",
-                 f"--job.dump_folder exp/lstm-attn-nope-2l-{arm}-seed{seed}-1M-{slug}/"
+                 f"--job.dump_folder exp/{prefix}-{arm}-seed{seed}-1M-{slug}/"
                  "128.seqlen1024.context1024.warmup1250.update1.steps12500.cosine", out)
     out = re.sub(r"--model\.config configs/[^ ]+\.json", f"--model.config {config}", out)
     out = re.sub(r"--training\.dataset zaydzuhri/[a-z0-9-]+", f"--training.dataset zaydzuhri/{slug}", out)
@@ -59,17 +87,21 @@ def rewrite(line: str, arm: str, config: str, seed: int, lr: str, slug: str) -> 
     out = re.sub(r"--eval-task [a-z_-]+", f"--eval-task {task}", out)
     out = re.sub(r"--eval-dataset-name zaydzuhri/[a-z0-9-]+", f"--eval-dataset-name zaydzuhri/{slug}", out)
     out = re.sub(r"--eval-results-csv results/[a-z0-9_.-]+",
-                 f"--eval-results-csv results/lstm_attn_nope_2l_{arm}_lr{lr}_seed{seed}__{slug}.csv", out)
+                 f"--eval-results-csv results/{csv}_{arm}_lr{lr}_seed{seed}__{slug}.csv", out)
     return out
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--variant", choices=sorted(VARIANTS), default="nope")
+    args = ap.parse_args()
+    v = VARIANTS[args.variant]
     base = template_line()
-    lines = [rewrite(base, arm, config, seed, lr, slug)
-             for arm, config in ARMS for seed in SEEDS for lr in LRS for slug in TIER0_TASKS]
-    (REPO / DEST).write_text("\n".join(lines) + "\n")
-    print(f"{len(lines)} commands -> {DEST}  ({len(ARMS)} arms x {len(TIER0_TASKS)} tasks "
-          f"x {len(LRS)} LRs x {len(SEEDS)} seed)")
+    lines = [rewrite(base, arm, config, seed, lr, slug, v["slug"], v["csv"])
+             for arm, config in v["arms"] for seed in SEEDS for lr in LRS for slug in TIER0_TASKS]
+    (REPO / v["dest"]).write_text("\n".join(lines) + "\n")
+    print(f"{len(lines)} commands -> {v['dest']}  ({len(v['arms'])} arms x {len(TIER0_TASKS)} tasks "
+          f"x {len(LRS)} LRs x {len(SEEDS)} seed, variant {args.variant})")
 
 
 if __name__ == "__main__":
