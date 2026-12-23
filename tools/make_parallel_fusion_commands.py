@@ -94,6 +94,20 @@ VARIANTS = {
         "csv": "lstm_attn_mlp_nope_2l",
         "dest": "commands_lstm_attn_mlp_nope.txt",
     },
+    # The mirror of la_mlp (owner, 2026-12-23): attention+SwiGLU first, LSTM+SwiGLU second.
+    # Exactly the same parameter count -- 65,664 + 86,656 = 189,760, the layers swap places --
+    # so this is a clean ORDER ablation with everything else held fixed, including the params
+    # and the MLP width. tools/test_hybrid_block_stack.py checks both orders and proves for each
+    # that with attention in every slot the block takes transformer_1M's weights and returns its
+    # logits at 0.00e+00.
+    "al_mlp": {
+        "arms": (
+            ("nope", "configs/hybrid2l_al_mlp_nope_1M.json"),
+        ),
+        "slug": "attn-lstm-mlp-2l",
+        "csv": "attn_lstm_mlp_nope_2l",
+        "dest": "commands_attn_lstm_mlp_nope.txt",
+    },
     "rope": {
         "arms": (
             ("serial", "configs/lstm_attn_rope_2l_1M.json"),
