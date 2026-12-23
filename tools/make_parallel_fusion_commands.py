@@ -124,6 +124,22 @@ VARIANTS = {
         "csv": "attn_lstm_mlp0_nope_2l",
         "dest": "commands_attn_lstm_mlp0_nope.txt",
     },
+    # The mirror of the serial no-MLP arm (owner, 2026-12-23): attention first, bare LSTM second.
+    # `lstm_attn_nope_2l_1M.json` carries `attn.layers: [1]` -- LSTM -> attn, no block MLP
+    # anywhere, 91,328 parameters. This one moves the attention to layer 0, so it is the exact
+    # order mirror of that arm: the same two mixers, still no block MLP, and the same 91,328
+    # parameters, because swapping the two mixers is parameter-neutral (attention 16,448 and
+    # LSTM 37,440 cost the same in either slot). The pairing against `lstm_attn_nope_2l` is
+    # therefore clean on both order and size, which is exactly what the 4-layer H11 sweep could
+    # not do at 2 layers.
+    "al_nope": {
+        "arms": (
+            ("nope", "configs/attn_lstm_nope_2l_1M.json"),
+        ),
+        "slug": "attn-lstm-nope-2l",
+        "csv": "attn_lstm_nope_2l",
+        "dest": "commands_attn_lstm_nope.txt",
+    },
     "rope": {
         "arms": (
             ("serial", "configs/lstm_attn_rope_2l_1M.json"),
