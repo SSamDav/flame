@@ -20,7 +20,7 @@ from typing import Optional, Sequence
 
 from custom_models.lstm.config_lstm import LSTMConfig
 
-MIXER_TYPES = ("lstm", "gdn", "attn")
+MIXER_TYPES = ("lstm", "gdn", "attn", "swiglu")
 
 
 class HybridConfig(LSTMConfig):
@@ -41,6 +41,11 @@ class HybridConfig(LSTMConfig):
         conv_size: int = 4,
         conv_bias: bool = False,
         output_gate_activation: str = "swish",
+        # width of the SwiGLU mixer when a layer is declared "swiglu". None keeps fla's
+        # GatedMLP default (hidden_ratio 4, rounded to a multiple of 256); set it to
+        # param-match the layer it replaces -- e.g. 85 makes a 64-wide SwiGLU cost
+        # 16,320, the 16,384 of the 2-head attention layer in the 2-layer hybrid.
+        mlp_intermediate_size: Optional[int] = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -56,6 +61,7 @@ class HybridConfig(LSTMConfig):
         self.conv_size = conv_size
         self.conv_bias = conv_bias
         self.output_gate_activation = output_gate_activation
+        self.mlp_intermediate_size = mlp_intermediate_size
 
         self.mixer_types = self._resolve_mixer_types(mixer_types)
 

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-"""A stack with a per-layer mixer type: LSTM, Gated DeltaNet, or full attention.
+"""A stack with a per-layer mixer type: LSTM, Gated DeltaNet, full attention, or SwiGLU.
 
 Reuses ``LSTMModel``'s forward path and only swaps the layer construction, so the
 residual/norm shape, cache handling and generation code stay identical to the model the
@@ -17,12 +17,39 @@ import torch.nn as nn
 
 from fla.layers.gated_deltanet import GatedDeltaNet
 from fla.models.modeling_utils import get_attention
-from fla.modules import RMSNorm
+from fla.modules import GatedMLP, RMSNorm
 
 from custom_models.lstm.modeling_lstm import LSTMForCausalLM, LSTMModel, LSTMPreTrainedModel
 from custom_models.lstm.lstm_layer import LSTMMixer
 
 from .config_hybrid import HybridConfig
+
+
+class SwiGLUMixer(nn.Module):
+    """SwiGLU MLP used as a mixer: channel mixing only, no sequence mixing.
+
+    Kept in the mixer slot so a stack can be written as [lstm, swiglu] and read as
+
+        u = x + LSTM_mixer(RMSNorm(x))
+        y = u + SwiGLU(RMSNorm(u))
+
+    which is what the block loop already does for every mixer type. It carries no cache
+    (``present`` is None): there is no recurrent or attention state to carry.
+    """
+
+    def __init__(self, hidden_size: int, intermediate_size=None, hidden_act: str = "swish",
+                 fuse_swiglu: bool = True):
+        super().__init__()
+        self.mlp = GatedMLP(
+            hidden_size=hidden_size,
+            intermediate_size=intermediate_size,
+            hidden_act=hidden_act,
+            fuse_swiglu=fuse_swiglu,
+        )
+
+    def forward(self, hidden_states, attention_mask=None, past_key_values=None,
+                output_attentions=False, use_cache=False, **kwargs):
+        return self.mlp(hidden_states), None, None
 
 
 class HybridBlock(nn.Module):
@@ -34,6 +61,9 @@ class HybridBlock(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.layer_type = config.mixer_types[layer_idx]
+        # only a real attention layer may read the previous block's input in the
+        # parallel_fusion path; a SwiGLU or GDN layer has no attention to feed
+        self.is_attention = self.layer_type == "attn"
 
         self.attn_norm = (RMSNorm if config.fuse_norm else nn.RMSNorm)(config.hidden_size, eps=config.norm_eps)
 
@@ -66,6 +96,13 @@ class HybridBlock(nn.Module):
                 layer_idx=layer_idx,
                 norm_eps=config.norm_eps,
                 output_gate_activation=config.output_gate_activation,
+            )
+        elif self.layer_type == "swiglu":
+            self.attn = SwiGLUMixer(
+                hidden_size=config.hidden_size,
+                intermediate_size=getattr(config, "mlp_intermediate_size", None),
+                hidden_act=config.hidden_act,
+                fuse_swiglu=config.fuse_swiglu,
             )
         else:
             raise ValueError(f"unknown layer type {self.layer_type!r} at layer {layer_idx}")

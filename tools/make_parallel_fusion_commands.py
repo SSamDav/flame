@@ -49,6 +49,20 @@ VARIANTS = {
         "csv": "lstm_attn_nope_2l",
         "dest": "commands_parallel_fusion.txt",
     },
+    # [lstm, swiglu] -- owner's ask of 2026-12-23, given as two lines:
+    #     u = x + LSTM_mixer(RMSNorm(x));  y = u + SwiGLU(RMSNorm(u))
+    # One arm, so the slug carries no arm name. NoPE in the strong sense: attn.layers is
+    # empty, so there is no attention module at all, not an attention module without rotary.
+    # The SwiGLU width is fla's default (intermediate 256 at hidden 64), which makes this
+    # layer 49,152 parameters against the 16,384 of the attention layer it replaces.
+    "swiglu": {
+        "arms": (
+            ("nope", "configs/hybrid2l_lstm_swiglu_nope_1M.json"),
+        ),
+        "slug": "lstm-swiglu-2l",
+        "csv": "lstm_swiglu_nope_2l",
+        "dest": "commands_lstm_swiglu_nope.txt",
+    },
     "rope": {
         "arms": (
             ("serial", "configs/lstm_attn_rope_2l_1M.json"),
