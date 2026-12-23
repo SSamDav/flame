@@ -46,6 +46,11 @@ class HybridConfig(LSTMConfig):
         # param-match the layer it replaces -- e.g. 85 makes a 64-wide SwiGLU cost
         # 16,320, the 16,384 of the 2-head attention layer in the 2-layer hybrid.
         mlp_intermediate_size: Optional[int] = None,
+        # give every hybrid layer its own SwiGLU MLP next to the mixer, the way a transformer
+        # layer carries an MLP next to its attention. This is what makes the stack a *block*
+        # ablation -- "the transformer's block, with attention swapped for an LSTM" -- instead
+        # of an alternating list of mixer layers.
+        block_mlp: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -62,6 +67,7 @@ class HybridConfig(LSTMConfig):
         self.conv_bias = conv_bias
         self.output_gate_activation = output_gate_activation
         self.mlp_intermediate_size = mlp_intermediate_size
+        self.block_mlp = block_mlp
 
         self.mixer_types = self._resolve_mixer_types(mixer_types)
 

@@ -63,6 +63,20 @@ VARIANTS = {
         "csv": "lstm_swiglu_nope_2l",
         "dest": "commands_lstm_swiglu_nope.txt",
     },
+    # The block-shaped ablation (owner's pick of 2026-12-23, out of the three I offered):
+    # the transformer's block with the attention slot occupied by the LSTM. Every layer is
+    # norm -> LSTM -> add -> norm -> SwiGLU -> add, the same order and the same MLP width
+    # (intermediate 256) the transformer uses, so the only change is the sequence mixer.
+    # Checked by equivalence in tools/test_lstm_mlp_block.py: with attention in the slot and
+    # the transformer's weights, logits agree to 0.00e+00 -- it IS the transformer's block.
+    "mlp": {
+        "arms": (
+            ("nope", "configs/hybrid2l_lstm_mlp_nope_1M.json"),
+        ),
+        "slug": "lstm-mlp-2l-nope",
+        "csv": "lstm_mlp_nope_2l",
+        "dest": "commands_lstm_mlp_nope.txt",
+    },
     "rope": {
         "arms": (
             ("serial", "configs/lstm_attn_rope_2l_1M.json"),

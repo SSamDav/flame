@@ -107,6 +107,18 @@ class HybridBlock(nn.Module):
         else:
             raise ValueError(f"unknown layer type {self.layer_type!r} at layer {layer_idx}")
 
+        # a transformer layer is attention + MLP in the same block; with block_mlp the same is
+        # true here with the mixer in the attention slot, which is the ablation this exists for
+        self.mlp = None
+        if config.block_mlp:
+            self.mlp_norm = (RMSNorm if config.fuse_norm else nn.RMSNorm)(config.hidden_size, eps=config.norm_eps)
+            self.mlp = GatedMLP(
+                hidden_size=config.hidden_size,
+                intermediate_size=getattr(config, "mlp_intermediate_size", None),
+                hidden_act=config.hidden_act,
+                fuse_swiglu=config.fuse_swiglu,
+            )
+
     def forward(
         self,
         hidden_states: torch.Tensor,
@@ -127,6 +139,9 @@ class HybridBlock(nn.Module):
             **kwargs,
         )
         hidden_states = residual + hidden_states
+
+        if self.mlp is not None:
+            hidden_states = hidden_states + self.mlp(self.mlp_norm(hidden_states))
 
         outputs = (hidden_states,)
         if output_attentions:
