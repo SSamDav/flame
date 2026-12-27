@@ -52,3 +52,17 @@ __pycache__
 # tasklets: results/ stays out entirely -- the CSVs are generated output and the evidence
 # record is the Flywheel nodes. (This used to re-include results/*.csv; that was wrong.)
 results/
+
+# research loop: staged candidates and the graph cache are run output, not source
+tools/research_loop/out/
+tools/research_loop/.cache/
+
+# project skills are shared on purpose -- this overrides the `.*` rule above
+!.claude/
+.claude/*
+!.claude/skills/
+!.claude/skills/**
+!.agents/
+.agents/*
+!.agents/skills/
+!.agents/skills/**

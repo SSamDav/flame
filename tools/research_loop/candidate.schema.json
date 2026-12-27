@@ -1,0 +1,53 @@
+{
+  "$comment": "Output contract of the proposer. Kept dependency-free: the validator in propose.py checks these fields directly rather than pulling in jsonschema.",
+  "type": "object",
+  "required": ["candidates"],
+  "properties": {
+    "candidates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "claim", "prediction", "falsifier", "base_config",
+                     "code_change", "control", "current_best", "cheapest_test",
+                     "operators", "parents", "why_novel"],
+        "properties": {
+          "id": {"type": "string", "description": "Short local label, C1, C2, ..."},
+          "kind": {"type": "string", "enum": ["exploit", "explore"],
+                   "description": "exploit = one-variable mutation of the current best arm; explore = a new mechanism or line."},
+          "claim": {"type": "string", "description": "The hypothesis, one sentence, falsifiable."},
+          "prediction": {"type": "string", "description": "What should be observed if it holds: task(s) and direction."},
+          "falsifier": {"type": "string", "description": "The result that kills it. MUST contain a number and a comparison sign, so the bar is pre-registered before any run."},
+          "current_best": {"type": "string", "description": "The measured number this must beat or extend, quoted from the leaderboard (task, arch, accuracy)."},
+          "base_config": {"type": "string", "description": "Existing file in configs/ the candidate starts from, e.g. hybrid2l_al_mlp0_nope_1M.json."},
+          "code_change": {"type": "string", "description": "The ONE change to that config or its implementation, in one sentence."},
+          "control": {"type": "string", "description": "The concurrent control arm (usually the unchanged base config) run with the same recipe and seed."},
+          "cheapest_test": {
+            "type": "object",
+            "required": ["tier", "tasks", "seeds", "arms", "lrs", "runs", "est_min"],
+            "properties": {
+              "tier": {"type": "integer", "description": "0 = 4 tier-0 tasks 1 seed; 1 = all 17 tasks 3 seeds; 2 = budget-matched ablation."},
+              "tasks": {"type": "array", "items": {"type": "string"},
+                        "description": "Tier 0/2 may only name: counting, multi-recall, modular-addition, sorting."},
+              "seeds": {"type": "integer", "description": "1 seed is noise for modular_addition; say so if the test cannot settle it."},
+              "arms": {"type": "integer", "description": "Number of arms: candidate + control = 2 usually."},
+              "lrs": {"type": "integer", "description": "Learning rates per arm; 3 for a fair best-of-3-LR comparison."},
+              "runs": {"type": "integer", "description": "MUST equal arms * len(tasks) * seeds * lrs."},
+              "est_min": {"type": "number", "description": "Estimated GPU minutes; checked against runs * minutes_per_run."}
+            }
+          },
+          "operators": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Which named operator(s) produced this: invert-failure, combine, swap-order, scale, change-verifier, relax-constraint, port-from-paper, fix-and-retry."
+          },
+          "parents": {"type": "array", "items": {"type": "string"},
+                      "description": "node_id(s) this was derived from (full uuid or the 8-char id in the inventory); checked against the graph."},
+          "why_novel": {"type": "string", "description": "Why this is not already in the graph: name the node(s) it is not."},
+          "why_now": {"type": "string", "description": "Why it is worth GPU time now."},
+          "risks": {"type": "string"}
+        }
+      }
+    }
+  }
+}
