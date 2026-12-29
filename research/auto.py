@@ -119,11 +119,10 @@ def validate_proposal(p, parent_ids):
     if p['action'] == 'stop':
         if not p.get('reason'): raise AutoError('stop requires a reason')
         return
-    for k in ('hypothesis','change','success_criterion','rejection_criterion','patch','parent_node_id'):
+    for k in ('hypothesis','change','success_criterion','rejection_criterion','parent_node_id'):
         if not isinstance(p.get(k), str) or not p[k].strip(): raise AutoError(f'missing {k}')
     if p['parent_node_id'] not in parent_ids:
         raise AutoError('parent hypothesis was not read')
-    if len(p['patch']) > 500000: raise AutoError('patch too large')
 
 
 def validate_result(result, contract, a, candidate, control_commit=None):
@@ -166,33 +165,42 @@ def _write_json(path, data):
     os.replace(tmp,path)
 
 
-def _apply_patch(code, patch_path, repair, attempts=3):
-    """Apply a model-written patch, giving the model bounded chances to repair it.
+def _validate_files(files, allowed):
+    """Check the shape of a model's `files` answer before it touches the checkout."""
+    if not isinstance(files, dict) or not files:
+        raise AutoError('files must be a nonempty object of path -> contents')
+    out = {}; total = 0
+    for name, content in files.items():
+        if not isinstance(name, str) or not isinstance(content, str) or not content.strip():
+            raise AutoError('each entry needs a relative path and nonempty text contents')
+        if name.startswith('/') or '..' in Path(name).parts:
+            raise AutoError(f'{name} is not a relative path inside the repository')
+        if not any(name == x.rstrip('/') or name.startswith(x.rstrip('/') + '/') for x in allowed):
+            raise AutoError(f'{name} is outside allowed_paths')
+        total += len(content); out[name] = content
+    if total > 500000:
+        raise AutoError('files too large')
+    return out
 
-    A hand-written unified diff is the most fragile thing we ask the model for, and it fails
-    in two ways we have seen for real: hunk headers whose counts do not match their body
-    (--recount fixes that on its own) and context lines that do not exist in the file.
-    Neither is worth abandoning a round over, so the model gets git's error back and a bounded
-    number of retries before the campaign blocks.
+
+def _apply_files(code, files):
+    """Write the model's full file contents into the checkout.
+
+    We ask for whole files rather than a unified diff on purpose. A hand-written diff failed
+    for real on 2026-12-29 in every way it can: hunk headers whose counts did not match their
+    bodies, context lines copied from the baseline instead of the base round, and context that
+    did not exist in the file at all. `git apply --recount` and feeding the real file text back
+    fixed some of those and not others. Writing a file has no context to get wrong.
     """
-    last = ''
-    for attempt in range(attempts):
-        # -v so the error names the context that did not match: 'patch does not apply' alone
-        # tells the model nothing it can act on.
-        result = subprocess.run(['git', 'apply', '--recount', '--check', '-v', str(patch_path)],
-                                cwd=code, text=True, capture_output=True)
-        if result.returncode == 0:
-            subprocess.run(['git', 'apply', '--recount', str(patch_path)], cwd=code, check=True, capture_output=True)
-            return attempt
-        last = (result.stderr or result.stdout).strip()[:2000]
-        if attempt + 1 >= attempts:
-            break
-        current = patch_path.read_text()
-        fixed = repair(last, current)
-        if not fixed or fixed.strip() == current.strip():
-            break
-        patch_path.write_text(fixed)
-    raise AutoError('patch does not apply after %d attempt(s): %s' % (attempts, last))
+    root = code.resolve()
+    for name, content in files.items():
+        target = (code/name).resolve()
+        if target != root and root not in target.parents:
+            raise AutoError(f'{name} escapes the checkout')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+
+
 
 
 def run_auto(db_path, campaign_id, *, call=command):
@@ -237,8 +245,8 @@ def run_auto(db_path, campaign_id, *, call=command):
                 instructions=[r['text'] for r in store.db.execute('SELECT text FROM instructions WHERE campaign_id=? ORDER BY id',(campaign_id,))]
                 prompt=('Choose one falsifiable general two-layer Tasklets experiment. Return ONLY JSON: '
                   'action experiment or stop; experiment requires hypothesis, change, success_criterion, rejection_criterion, '
-                  'parent_node_id from supplied nodes, optional base_round_id referring to a published prior round, and patch '
-                  '(a git-compatible unified diff against that base round, or against baseline if omitted); it must apply under `git apply --recount`: read the files you intend to change first, copy every context line verbatim from what you actually read, keep the line numbers accurate, and make each hunk header count match its body exactly. '
+                  'parent_node_id from supplied nodes, and optional base_round_id referring to a published prior round. '
+                  'Do not send file contents or a diff: once the base is known you will be handed the files of that base round and asked for their new contents. '
                   'Stop requires reason. Do not select on test data. Follow AGENTS.md. Do not repeat rejected work. '
                   'Use one change with an explicit mechanism. Source code is in the current repository.\n' +
                   json.dumps({'contract':dict(contract,splits={'train':contract['splits']['train'],'validation':contract['splits']['validation']}),'graph':graph,'nodes':nodes,'previous_results':prior,'steering':instructions},ensure_ascii=False))
@@ -282,39 +290,37 @@ def run_auto(db_path, campaign_id, *, call=command):
                 base_commit=base_row['candidate_commit'] if base_row else a['baseline_commit']
                 subprocess.run(['git','clone','--no-hardlinks','--no-checkout',str(base_source),str(code)],check=True,capture_output=True)
                 subprocess.run(['git','checkout','--detach',base_commit],cwd=code,check=True,capture_output=True)
-                patch=run_dir/'candidate.patch'; patch.write_text(p['patch'])
                 NL = chr(10)
-                    # `code` is the checkout the patch must apply to, and it is at the base round, not at
-                    # baseline. Running the model in `src` let it read the baseline file and write a diff
-                    # against the base-round file, which only works when the base is the baseline itself.
-                def repair(error, current):
-                    # The model invents context lines: it was writing hunks from memory, not from the
-                    # file. Hand it the real text of the files its own patch names, so the next attempt
-                    # can copy context verbatim instead of guessing.
-                    named = []
-                    for line in current.split(chr(10)):
-                        if line.startswith('+++ b/'):
-                            named.append(line[6:].strip())
-                    bodies = []
-                    for name in named:
-                        target = code/name
-                        if target.is_file():
-                            bodies.append('### ' + name + chr(10) + target.read_text()[:40000])
-                    prompt=('This git patch failed to apply. Return ONLY JSON: {"patch": "<corrected git-compatible unified diff>"}. '
-                            'Keep the same intent and the same files. Copy every context line verbatim from the files '
-                            'in this repository, and make each hunk header count match its body exactly.' + NL + NL
-                            + 'Error:' + NL + error + NL + NL + 'Patch:' + NL + current
-                            + NL + NL + 'Current contents of the files it touches:' + NL + (NL + NL).join(bodies))
-                    out=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the corrected JSON.'],cwd=str(code),stdin=prompt)
+                # Phase two, inside the checkout. Asking for whole file contents rather than a diff
+                # is deliberate: a hand-written unified diff failed for real in every way it can
+                # (hunk counts that did not match their bodies, context copied from the baseline
+                # instead of the base round, context that did not exist at all), and --recount plus
+                # a repair round fixed only some of those. Writing a file has no context to get wrong.
+                # It also has to happen here, not with the plan: only now is the base round known, so
+                # only now can the model be shown the files its change has to land on.
+                bodies = []
+                for name in a['allowed_paths']:
+                    base = code/name
+                    candidates = sorted(base.rglob('*')) if base.is_dir() else [base]
+                    for f in candidates:
+                        if f.is_file() and f.stat().st_size < 400000:
+                            bodies.append('### ' + str(f.relative_to(code)) + NL + f.read_text())
+                prompt2=('Return ONLY JSON: {"files": {<relative path>: <the COMPLETE new contents of that file>}}. '
+                         'Make one change with an explicit mechanism, touching as few files as possible. '
+                         'Return each file in full, exactly as it is now except for your change: do not summarise it, '
+                         'do not omit unchanged lines, and do not return any file not listed below.' + NL + NL
+                         + 'Files you may change:' + NL + (NL + NL).join(bodies))
+                files_out=None
+                for _attempt in range(3):
+                    out=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the requested JSON.'],cwd=str(code),stdin=prompt2)
                     decision=out['decision'] if isinstance(out,dict) and 'decision' in out else out
-                    if isinstance(decision,dict) and isinstance(decision.get('patch'),str) and decision['patch'].strip():
-                        p['patch']=decision['patch']
-                        def save_patch():
-                            store.db.execute('UPDATE auto_rounds SET proposal=? WHERE id=?',(json.dumps(p),rid))
-                        store.transaction(save_patch)
-                        return decision['patch']
-                    return None
-                _apply_patch(code, patch, repair)
+                    try:
+                        files_out=_validate_files((decision or {}).get('files') if isinstance(decision,dict) else None, a['allowed_paths'])
+                        break
+                    except AutoError as exc:
+                        if _attempt==2: raise
+                        prompt2=prompt2 + NL*2 + 'Your previous answer was rejected: ' + str(exc) + '. Return the corrected JSON object.' + NL*2 + 'Previous answer:' + NL + json.dumps(decision)[:2000]
+                _apply_files(code, files_out)
                 changed=subprocess.run(['git','diff','--name-only'],cwd=code,text=True,capture_output=True,check=True).stdout.splitlines()
                 changed += subprocess.run(['git','ls-files','--others','--exclude-standard'],cwd=code,text=True,capture_output=True,check=True).stdout.splitlines()
                 allowed=a['allowed_paths']

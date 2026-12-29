@@ -38,11 +38,13 @@ class AutoTests(unittest.TestCase):
             nonlocal agent_calls
             seen.append(argv[:2])
             if argv[0]=='pi':
+                if 'Files you may change:' in stdin:
+                    return {'files': {'model.py': 'VALUE = 2\n'}}
                 agent_calls+=1; self.assertIn('Prioritise sorting',stdin)
                 if agent_calls==2:
                     self.assertIn('candidate_mean',stdin)
                     return {'action':'stop','reason':'done'}
-                return {'action':'experiment','hypothesis':'One change improves score','change':'VALUE','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root','patch':self.patch}
+                return {'action':'experiment','hypothesis':'One change improves score','change':'VALUE','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root'}
             if argv[1]=='hosted:node:create': return {'node_id':'result-node' if any(str(x).endswith('result.json') for x in argv) else 'protocol-node'}
             return {'node':{'content':'context'}}
         run_auto(self.db,'c',call=fake)
@@ -58,9 +60,11 @@ class AutoTests(unittest.TestCase):
         def fake(argv, *, cwd, stdin=None):
             nonlocal calls
             if argv[0]=='pi':
+                if 'Files you may change:' in stdin:
+                    return {'files': {'model.py': 'VALUE = 2\n'}}
                 calls+=1
                 if calls>1: return {'action':'stop','reason':'done'}
-                return {'action':'experiment','hypothesis':'One change','change':'VALUE','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root','patch':self.patch}
+                return {'action':'experiment','hypothesis':'One change','change':'VALUE','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root'}
             if argv[1]=='hosted:node:create':
                 key=argv[argv.index('--idempotency-key')+1]; keys.append(key)
                 if len(keys)==1: raise AutoError('uncertain response after commit')
@@ -77,12 +81,14 @@ class AutoTests(unittest.TestCase):
         def fake(argv, *, cwd, stdin=None):
             nonlocal count
             if argv[0]=='pi':
+                if 'Files you may change:' in stdin:
+                    return {'files': {'model.py': 'VALUE = 3\n' if 'VALUE = 2' in stdin else 'VALUE = 2\n'}}
                 count+=1
                 if count==1:
-                    return {'action':'experiment','hypothesis':'first','change':'v1','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root','patch':self.patch}
+                    return {'action':'experiment','hypothesis':'first','change':'v1','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root'}
                 if count==2:
                     context=json.loads(stdin.split('\n',1)[1]); previous=context['previous_results'][0]
-                    return {'action':'experiment','hypothesis':'second','change':'v2','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':previous['result_node_id'],'base_round_id':previous['round_id'],'patch':'diff --git a/model.py b/model.py\n--- a/model.py\n+++ b/model.py\n@@ -1 +1 @@\n-VALUE = 2\n+VALUE = 3\n'}
+                    return {'action':'experiment','hypothesis':'second','change':'v2','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':previous['result_node_id'],'base_round_id':previous['round_id']}
                 return {'action':'stop','reason':'done'}
             if argv[1]=='hosted:node:create': return {'node_id':'node-'+str(count)}
             return {}
@@ -94,9 +100,22 @@ class AutoTests(unittest.TestCase):
 
     def test_cli_with_fake_pi_and_flywheel_executables(self):
         fake_bin=self.root/'bin'; fake_bin.mkdir(); counter=self.root/'counter'
-        proposal={'action':'experiment','hypothesis':'One change','change':'VALUE','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root','patch':self.patch}
+        proposal={'action':'experiment','hypothesis':'One change','change':'VALUE','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root'}
         pi=fake_bin/'pi'
-        pi.write_text('#!'+sys.executable+'\nimport json,pathlib\np=pathlib.Path('+repr(str(counter))+')\ni=int(p.read_text()) if p.exists() else 0\np.write_text(str(i+1))\nd='+repr(proposal)+' if i==0 else {"action":"stop","reason":"done"}\nm={"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":json.dumps(d)}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.01}}}}\nprint(json.dumps(m))\n')
+        content=self.root/'candidate-content.txt'; content.write_text('VALUE = 2\n')
+        pi_script = '''import json,pathlib,sys
+prompt=sys.stdin.read()
+if 'Files you may change:' in prompt:
+    decision={'files':{'model.py':pathlib.Path(CONTENT).read_text()}}
+else:
+    p=pathlib.Path(COUNTER)
+    i=int(p.read_text()) if p.exists() else 0
+    p.write_text(str(i+1))
+    decision=PROPOSAL if i==0 else {'action':'stop','reason':'done'}
+print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':json.dumps(decision)}],'usage':{'input':10,'output':5,'cacheRead':0,'cacheWrite':0,'cost':{'total':0.01}}}}))
+'''
+        pi_script = pi_script.replace('COUNTER',repr(str(counter))).replace('PROPOSAL',repr(proposal)).replace('CONTENT',repr(str(content)))
+        pi.write_text('#!'+sys.executable+chr(10)+pi_script)
         pi.chmod(0o755)
         fw=fake_bin/'flywheel'; fw.write_text('#!'+sys.executable+'\nimport json,sys\na=sys.argv[1:]\nif "hosted:node:create" in a and "--message" in a and "--repository-id" not in a:\n    print(json.dumps({"error":{"code":"usage_error","message":"--message applies only to a commit to the repository named by --repository-id"}})); sys.exit(1)\nprint(json.dumps({"node_id":"node-1"} if "hosted:node:create" in a else {"nodes":[]}))\n'); fw.chmod(0o755)
         env=os.environ.copy(); env['PATH']=str(fake_bin)+os.pathsep+env['PATH']
