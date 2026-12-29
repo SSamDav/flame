@@ -1,160 +1,119 @@
-# AGENTS.md — architecture search on Tasklets, recorded in Flywheel (local CLI)
+# AGENTS.md
 
-This repo is a fork of `zaydzuhri/flame` pinned at branch `tasklets` (commit `22e6739`, 2026-12-18).
-It exists to run **one** kind of work: propose an architecture change, train it on Tasklets, and keep a
-verifiable record of what was claimed, run, and concluded. The record lives in Flywheel, driven **only**
-through the local CLI. Do not use the hosted MCP surface (`https://flywheel.paradigma.inc/mcp-server`);
-it needs an account and is out of scope here.
+Rules for working with the Flywheel research graph and for doing research in this repository.
 
-Environment, pins and the smoke-test procedure: `ENV-NOTES.md` + `requirements.lock.txt`. Read them
-before touching the venv; the dependency diamond is not negotiable.
+## Flywheel graph
 
-## 1. The knowledge graph: what goes in it
+Research state lives in a Flywheel graph, read and written with the `flywheel` CLI. `FLYWHEEL_API_KEY` and `FLYWHEEL_BASE_URL` are already set in the environment.
 
-Flywheel stores a directed graph in `<repo>/.flywheel/` (SQLite). It is ignored by git and it is the
-authoritative record of the research loop. One graph per line of inquiry.
+- Repository id: `b141d199-377e-44ae-acf0-55b51843f3e0`
+- Root / tag scope node: `e45f138a-b8de-4613-a2e0-feb814326a5f` (`tasklets-architecture-search`)
 
-The graph already seeded here is `tasklets-architecture-search` (`e45f138a-b8de-4613-a2e0-feb814326a5f`).
-It holds `H1`, `H2`, `H3`, a `Gap` node, and a `Constraint` node. Assume it is the only graph unless you
-create another deliberately.
+### Reading
 
-**Node anatomy** (six fields only — `title`, `slug_name`, `summary`, `content`, `origin_host`,
-`external_transcript_ref`; anything else is dropped):
+- `flywheel graph:get --format json --out -` returns the whole graph. It has no `content`, so use it for structure, titles and tags.
+- `flywheel hosted:node:get <node_id> --format json` returns one node with its `content` (the first output line is the JSON).
+- `flywheel hosted:lineage:list <node_id> --direction=parents|children` lists the direct neighbours.
+- The root node's `graph_tags` are the tag definitions of the scope. A node's assigned tags are the ones in its `tag_ids`.
+- Read the relevant nodes before proposing or running anything. Do not repeat a rejected or parked idea without saying why it differs.
 
-- `title` — one falsifiable claim or one fact. Written so it can be tagged `supported` or `rejected`
-  without rewording. "H1: a hybrid of full attention and linear attention beats both pure families at
-  equal params and state" is a title. "experiment 3" is not.
-- `content` — the evidence body: run commands, numbers, seed, task, commit hash, and what would
-  falsify it. Plain text/markdown.
-- `summary` — one line, used by `repo:node:search`.
-- Existing graph convention: prefix a hypothesis `H<n>: `, an experiment `E<n>: `, a decision `D<n>: `,
-  a fact `F: `.
+### Tags
 
-**Containment** — every node lives under a container (`repo:containment:assign <container> <child>`).
-Without it a node is root-level, and `repo:edge:add` will refuse it.
+Keep tags consistent with each node's content:
 
-**Edges** — semantic relations between two descendants of the same graph. Edge content is a free
-text file (`--content-file`). Use one relation word in the content and keep it stable, e.g.
-`tests`, `contradicts`, `refines`, `depends-on`, `replicates`. Duplicated (source, target, relation)
-is an error that names the existing edge — reuse it, do not fight it.
+- `open`: not yet decided or tested.
+- `supported`: evidence supports it and it replicated.
+- `needs-replication`: a result exists but does not yet meet the replication rule below.
+- `rejected`: tested and falsified.
+- `accepted`: a decision that has been taken.
+- `parked`: superseded by a decision but kept in the graph.
 
-**Tags** are **not** free-form. A tag must be defined under a scope node before it can be assigned, or
-you get `tag assignment requires an active tag`. Definitions already committed under the graph:
+Rules:
 
-| tag | id |
-|---|---|
-| `open` | `3a860713-174a-40ef-86d7-9899d24df79b` |
-| `supported` | `473e378e-347a-4b7e-a2fe-c14a709faf4a` |
-| `rejected` | `f47f97be-a110-4ae1-8459-3e684d374889` |
-| `needs-replication` | `984f03d1-2958-4882-80b5-5a3bc864ccfb` |
-
-Lifecycle to follow: a new hypothesis is `open`; when evidence lands, either `supported` or `rejected`;
-if it is supported on one run but the gate has not been met, `needs-replication`.
-
-**Artifacts** are the bytes that prove a node: the results CSV, the log, the diff, the config JSON.
-`repo:artifact:attach <node|edge> <owner_id> --file=<path> [--name --media-type --notes --tags]`
-copies them into the repository. Attach results to the experiment node, never to the hypothesis node.
-
-## 2. Command recipes (verified on this repo, 2026-12-19, v0.2.111)
-
-`export PATH="$HOME/.local/bin:$PATH"` first. Always pass `--repo <path>` and `--format=json` when
-you need to parse.
-
-```bash
-# read before you write
-flywheel repo:status --repo . --format=json          # staging digest, head, last_backup
-flywheel repo:node:list --repo . --format=json       # all nodes; --root-only for graph roots
-flywheel repo:node:get <node_id> --format=json       # {node, tags, tag_relation_digests, at_head}
-# search: --under does NOT walk containment (see gotchas), so search wide and filter by graph
-flywheel repo:node:search "router" --repo . --limit 50 --format=json \
-  | jq '.nodes[] | select(.container_node_id=="<graph_id>")'
-flywheel repo:node:list --repo . --format=json | jq '[.nodes[] | select(.container_node_id=="<graph_id>")]'
-
-flywheel repo:tag:list <scope_node_id> --repo . --format=json
-
-# stage
-flywheel repo:node:create --repo . --title "E1: ..." --format=json
-flywheel repo:containment:assign <container> <child> --repo . --ordinal 0
-flywheel repo:node:set <node_id> --field=content --value-file=/tmp/evidence.md --repo .
-flywheel repo:tag:define <scope_node_id> --definition-file=/tmp/tag.json --repo .
-flywheel repo:node-tag:assign <scope_node_id> <node_id> <tag_id> --repo .
-flywheel repo:edge:add <graph_id> <source_id> <target_id> --content-file=/tmp/rel.md --repo .
-flywheel repo:artifact:attach node <node_id> --file=results/e1.csv --name=e1.csv \
-    --media-type=text/csv --notes="3 seeds, multi_recall" --tags=results --repo .
-
-# inspect, then commit
-flywheel repo:diff --repo . --staged --format=json    # complete pending result, offline
-flywheel repo:commit --repo . -m "E1: hybrid ... (multi_recall, 3 seeds)" --format=json
-flywheel repo:log --repo . --format=json
-```
-
-`repo:commit` needs `--repo` and `-m`; the retired bare `flywheel commit` fails. `repo:node:get`
-nests everything under `node`/`tags` — read `d["node"]["title"]`, not `d["title"]`.
-
-To change a field there is only `repo:node:set` (`DESTRUCTIVE`, overwrites): write the new value to a
-file and stage it. A `--value-file` containing the word `null` **clears** the field.
-
-### Verified gotchas (v0.2.111, 2026-12-19)
-
-- **`--under` does not traverse containment.** `repo:node:search --under <container>` matches the named
-  node and nothing beneath it, and `repo:subtree:list <container>` returns `[container]`. Graph
-  membership is only readable through `repo:node:list` → `container_node_id`. Search wide, then filter.
-  A miss also prints "A miss does not prove the idea is new" — read it as a warning, not a result.
-- **`repo:node:list --root-only` lists nodes without a *lineage* parent, not graph roots.** Nodes made
-  with `node:create` + `containment:assign` do not appear there. The graph itself is the node whose id
-  equals the `container_node_id` of its members.
-- **Tags must be defined before assignment** (`tag assignment requires an active tag`), and the tag
-  belongs to the scope node you define it under (we use the graph container node); `repo:tag:list <scope_node_id>` shows them.
-- **Edges need both endpoints already contained in the graph.** A duplicate (source, target, relation)
-  is an error naming the existing edge.
-- **`repo:node:get` nests the payload**: `d["node"]["title"]`, `d["tags"]` (names are under each item's
-  `name`); the artifact list is a separate command (`repo:node-artifact:list <node_id>`).
-- **`repo:commit` needs `--repo` and `-m`**; `flywheel commit` is a retired command name.
-- **`--value-file` with the text `null` clears the field.** There is no partial field edit; you stage
-  the whole new value.
-
-
-## 3. Rules of engagement
-
-1. **One writer per repository.** Run `repo:status` before staging. If `staging.digest` shows work you
-   did not stage, stop and ask — never commit or discard someone else's pending batch. For parallel
-   agents use `repo:apply` (JSON job with a `job_key`, `--dry-run` first, `--session` for a stream);
-   it commits atomically without touching shared staging.
-2. **Never edit `.flywheel/` by hand**, never let a second OS or a second tool open it, and keep it out
-   of git (`.flywheel/` is in `.gitignore`). Backups are the user's job; `repo:doctor` reports `last_backup`.
-3. **Evidence or it did not happen.** A node claiming a result carries the run command, seed, task,
-   git commit of this repo, and the results CSV as an artifact. Numbers without an artifact are
-   tagged `open`, not `supported`.
-4. **The gate before any tag promotion**: 3 seeds, ≥2 tasks, improvement > 2σ of seed variance, and
-   the baseline reproduced from the paper. Anything short of that is `needs-replication`.
-5. **Record failures too.** A rejected hypothesis is the most valuable node in the graph; it is what
-   stops the loop from retrying it. Title it `H<n>: ... (rejected: <reason>)` *and* tag it `rejected`.
-6. **Do not duplicate the SamWiki.** Literature, concepts and idea connections belong in the user's
-   Logseq graph, not here; this graph holds tasklets-specific evidence and decisions, and a node may
-   carry a SamWiki page reference in its content.
-
-## 4. The loop
+- Give a node only the tags that describe its current state. A resolved decision is `accepted`, not `open` and `accepted`.
+- Update the title when the content changes the answer. A node saying "owner has not ruled" must not already hold a ruling.
+- Never assign `supported` from a single seed or from a maximum over a sweep.
 
 ```
-read repo:status + node:list + node:search        # what is already known/refuted
-   -> pick an `open` hypothesis, or create one
-   -> copy an existing config (configs/<arch>_1M.json) into custom_models/<name>/
-   -> train with the recipe in ENV-NOTES.md, eval with evaluate.py, keep the CSV
-   -> stage: experiment node + containment + artifact + edge to the hypothesis
-   -> repo:diff --staged -> repo:commit
-   -> gate: met? promote tag (supported / rejected / needs-replication) in ONE more commit
+flywheel hosted:node-tag:assign <scope_node_id> <node_id> <tag_id> --repository-id <repo>
+flywheel hosted:node-tag:remove <scope_node_id> <node_id> <tag_id> --repository-id <repo>
+flywheel hosted:node:set <node_id> --repository-id <repo> --field title --value-file <file>
 ```
 
-Architecture lives in `custom_models/<name>/` (copy the GRU or SBA template: a config class, a
-`*_layer.py`, and a `modeling_*.py` exposing `ForCausalLM`); the training and eval path stays
-untouched so numbers remain comparable with the paper. Full attention configs need `flash-attn`,
-which is **not** installed yet — a transformer baseline run will fail on import until it is.
+`<scope_node_id>` is always the root node above.
 
-## 5. Unknowns, stated
+### Edges
 
-- The `repo:apply` job schema is not documented here because it could not be verified without risking
-  a real edit; use `--help` and `--dry-run` before the first real job.
-- Artifact de-duplication, `repo:gc` and `repo:revert` are unexercised on this repository.
-- `--staging-digest` on `repo:commit` would make commits race-safe; not yet used by us.
-- Whether `repo:node:branch` (lineage) is the intended way to make competing explanations visible in
-  `--under` / `subtree:list` traversal is unverified. If competing explanations matter, test that first.
+Edges are lineage relations (parent → child) and are what make the graph a graph. A node that only mentions another in its text is not connected.
+
+Meaning of parent → child:
+
+- **Root → everything:** the node belongs to this research scope. Every node must be a descendant of the root, so the scope tags apply.
+- **Hypothesis → experiment or result:** the child tests the hypothesis or is evidence for or against it. An experiment that tests several hypotheses has several parents.
+- **Decision → node it affects:** the child is changed, constrained or superseded by the decision.
+- **Protocol or review → hypotheses it motivates:** the child follows from it.
+
+Add an edge:
+
+```
+flywheel hosted:lineage:add <parent_node_id> <child_node_id> --repository-id <repo> --message "<why>"
+```
+
+- Add `--accept-existing` to make a retry a no-op.
+- A cycle or a duplicate relation is refused.
+- Remove one with `hosted:lineage:remove`.
+- To create a new node already connected, use `hosted:node:create --parent <parent_node_id>`.
+- Never leave a new node as a loose root.
+
+There is also `hosted:edge:add <graph_node_id> <source> <target>`, a semantic edge between two descendants of a graph node. It is separate from lineage. Use it only for a labelled relation (`--content-file`) that is not "belongs under".
+
+### Writes
+
+- Each write is its own hosted commit and is already published. There is no separate push. Run writes one after another, not in parallel.
+- Always pass `--message`.
+- Check the result afterwards with `graph:get` or `hosted:node:get`.
+- Do not edit or delete existing nodes to rewrite history. Add a new node, retag, or add an edge, and say what changed.
+- Each node must be self-contained: claim as the title, and in the content the plan or result, the numbers, the provenance (commit, config, command) and the falsification criterion.
+
+## How to do research
+
+### Before running anything
+
+- Write the hypothesis as one falsifiable claim, with the single change being tested.
+- Fix before the run, and record in the node: the success definition, the metric, the number of seeds, the comparison arm, and what result rejects the hypothesis. Do not choose any of these after seeing results.
+- Diagnose before designing. Establish why current approaches fail (read the code and configs, evaluate existing checkpoints, look at per-position or per-class metrics) before proposing a new architecture.
+- Derive candidates from a mechanism (a capability the failing models lack), not from free-form variation.
+- Run a positive control. If a method known to solve the task cannot be reproduced in our harness, debug the harness first.
+- Verify claims from papers and from other agents. Mark each reference as verified or unverified, with its arXiv id. Do not cite numbers from memory.
+
+### Running
+
+- Compare against a matched control that differs in one thing only, with the same seeds, in the same batch.
+- Screen with a continuous metric (loss, token accuracy, steps to a threshold, per-position error) and several seeds. Exact match alone, or one seed, is not a screen.
+- Do not select hyperparameters on the test split. Use a held-out validation split, and evaluate the selected configuration on fresh seeds.
+- A maximum over an LR sweep or over seeds is inflated. Report the distribution (one point per seed), not the best run.
+- Outcomes that are solved-or-not are bimodal. Report the success rate (k of n, with a confidence interval), not only the mean.
+- Keep the recipe, data and evaluation identical across arms. Record commit, dirty working tree diff, config, command and parameter counts.
+
+### Replication rule
+
+- A result is `supported` only if it replicates on fresh seeds (at least 3, and more for bimodal outcomes), beats a depth- and parameter-matched control by more than the seed spread, and was pre-registered as above.
+- Anything weaker is `needs-replication`. A claim that does not replicate is `rejected`, with the replication numbers in the node.
+- Count the candidates tried, and treat the best of many as a lead, not a result.
+- Check that a gain on one task does not cost other tasks.
+
+### Recording
+
+- Record negative results as nodes too, with the numbers, so they are not repeated.
+- Put open questions the owner must answer in a decision node tagged `open`, linked to the hypotheses it blocks.
+- Do not commit unrelated changes with research changes. Commit code and configs separately from graph edits, with a message that names the node ids involved.
+
+## Durable research controller prototype
+
+`research/` contains an experimental local controller; read `research/README.md` before using it.
+It does not publish to Flywheel, verify preregistration, enforce model constraints or GPU/LLM
+budgets, or automatically execute the Tasklets protocol. Follow the scientific and graph rules
+above. Verify the protocol node manually before running and do not treat screening as replication.
+Use `uv run --no-project python -m research.cli --help` for the standard-library control plane.
+Persist the database and artefacts; reconcile interrupted processes and validate checkpoints
+before recovery. Experiment commands are unsandboxed.
