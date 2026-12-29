@@ -23,6 +23,29 @@ class AutoError(RuntimeError):
     pass
 
 
+def _decision(text):
+    """Parse the model's decision, tolerating the wrappers a chat model adds.
+
+    The prompt asks for a bare JSON object, but models return it inside a ```json fence or
+    with a sentence either side often enough that requiring a bare object makes the loop
+    fail for a formatting reason. Try the bare object first, then the fenced form, then the
+    outermost braces; the caller turns any remaining failure into an error that quotes the
+    text, so a genuinely unusable reply is still visible.
+    """
+    candidates=[text.strip()]
+    stripped=text.strip()
+    if stripped.startswith('```'):
+        body=stripped[3:]
+        if body[:4].lower()=='json': body=body[4:]
+        candidates.append(body.rsplit('```',1)[0].strip())
+    first,last=text.find('{'),text.rfind('}')
+    if first!=-1 and last>first: candidates.append(text[first:last+1])
+    for candidate in candidates:
+        try: return json.loads(candidate)
+        except json.JSONDecodeError: continue
+    raise json.JSONDecodeError('no JSON object in the model reply', text, 0)
+
+
 def command(argv, cwd, stdin=None):
     try:
         proc = subprocess.run(argv, cwd=cwd, input=stdin, text=True, capture_output=True, timeout=600, check=True)
@@ -43,9 +66,12 @@ def command(argv, cwd, stdin=None):
                     usage[dst]+=u.get(src,0)
                 usage['cost_usd']+=u['cost']['total']
             text=''.join(x.get('text','') for x in messages[-1].get('content',[]) if x.get('type')=='text')
-            return {'decision':json.loads(text),'usage':usage if available else None}
+            return {'decision':_decision(text),'usage':usage if available else None}
         except (ValueError,TypeError,KeyError,json.JSONDecodeError) as exc:
-            raise AutoError('Pi JSON event stream did not contain a valid decision') from exc
+            # The raw text is the only way to tell a refused request from a model that
+            # wrapped the JSON in a fence, so carry it into the error.
+            seen=locals().get('text','')
+            raise AutoError(f'Pi JSON event stream did not contain a valid decision: {str(exc)}; text={seen[:400]!r}') from exc
     try:
         return json.loads(proc.stdout)
     except json.JSONDecodeError:

@@ -110,4 +110,16 @@ class AutoTests(unittest.TestCase):
     def test_wrong_split_is_rejected(self):
         with self.assertRaises(AutoError): validate_result({'split':'test'},self.contract,self.contract['autonomous'],'x')
 
+    def test_decision_accepts_the_wrappers_a_model_adds(self):
+        """A chat model rarely returns a bare object; failing on that is a formatting bug."""
+        from research.auto import _decision
+
+        n = chr(10)
+        bare = '{"action": "stop", "reason": "nothing eligible"}'
+        self.assertEqual(_decision(bare)['action'], 'stop')
+        self.assertEqual(_decision('```json' + n + bare + n + '```')['action'], 'stop')
+        self.assertEqual(_decision('Here it is:' + n + bare + n + 'Hope that helps.')['action'], 'stop')
+        with self.assertRaises(Exception):
+            _decision('I cannot help with that.')
+
 if __name__=='__main__': unittest.main()
