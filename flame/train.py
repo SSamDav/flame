@@ -6,6 +6,7 @@
 
 import json
 import os
+import importlib
 import time
 from datetime import timedelta
 
@@ -35,11 +36,59 @@ from datetime import datetime
 
 import custom_models
 from flame.components.checkpoint import TrainState
+from flame.components.early_stopping import EarlyStoppingManager
 from flame.config_manager import JobConfig
-from flame.data import build_dataloader, build_dataset
+from flame.data import build_dataloader as flame_build_dataloader
 from flame.models.parallelize_fla import parallelize_fla
 from flame.models.pipeline_fla import pipeline_fla
 from flame.tools.utils import get_nparams_and_flops
+
+
+def _reinit_fla_mixers(model) -> None:
+    """Re-run fla's constructor-time weight init after ``to_empty``.
+
+    fla marks every module (and, in rwkv6/rwkv7, every parameter) inside its mixers with
+    ``_in_rwkv_module = True`` and its ``_init_weights`` deliberately *skips* them
+    (``fla/models/rwkv7/modeling_rwkv7.py:240,248``), because the mixer's own
+    ``_initialize_weights`` is supposed to have run in ``__init__``
+    (``fla/layers/rwkv7.py:146-147``). We build the model under ``torch.device("meta")``, so
+    that call is a no-op, and ``post_init()`` then leaves those tensors at whatever
+    ``to_empty`` put there -- zeros. Measured on ``configs/rwkv7_1M.json``: 101,184 of 147,520
+    parameters (68.6%) were never initialised. An all-zero mixer gives zero gradient through
+    itself: a dead fixed point, which is why every rwkv7 run emitted ``o_proj == 0``.
+
+    Calling the mixer init here is the only route: fla's ``isinstance(module, nn.Parameter)``
+    branch is unreachable from ``Module.apply``, and merely clearing ``_in_rwkv_module``
+    leaves the ``x_*``/``k_k``/``k_a``/``r_k`` parameters at zero. Children first, because
+    each ``_initialize_weights`` sets ``_is_hf_initialized`` on the modules it visits and
+    would make a later, deeper init a no-op (the LoRA weights must land before the
+    attention's ``set_bias_value`` pass).
+    """
+    owners = [
+        m for m in model.modules()
+        if callable(getattr(m, "_initialize_weights", None))
+        and "_initialize_weights" in type(m).__dict__
+    ]
+    if not owners:
+        return
+    for m in reversed(owners):  # deepest first
+        for sub in m.modules():
+            sub._is_hf_initialized = False
+        with torch.no_grad():
+            m.apply(m._initialize_weights)
+
+    # fla's inits build some of their tensors without a device: RWKV7FeedForward._initialize_weights
+    # does `ddd = torch.ones(...)` and assigns it to `self.x_k`, so under to_empty(cuda) x_k lands on
+    # CPU and the first forward dies with "Tensor device mismatch" (addcmul cuda:0 vs cpu). fla never
+    # hits this because it builds on CPU and moves afterwards; we build straight onto the device.
+    ref = next(model.parameters()).device
+    with torch.no_grad():
+        for p in model.parameters():
+            if p.device != ref:
+                p.data = p.data.to(ref)
+        for b in model.buffers():
+            if b.device != ref:
+                b.data = b.data.to(ref)
 
 
 def build_tokenizer(job_config: JobConfig) -> AutoTokenizer:
@@ -55,17 +104,27 @@ register_train_spec(
         pipelining_fn=pipeline_fla,
         build_optimizers_fn=build_optimizers,
         build_lr_schedulers_fn=build_lr_schedulers,
-        build_dataloader_fn=build_dataloader,
+        build_dataloader_fn=flame_build_dataloader,
         build_tokenizer_fn=build_tokenizer,
         build_loss_fn=build_cross_entropy_loss,
     )
 )
 
 
+def resolve_data_backend(data_backend: str):
+    module_name = "flame.data" if data_backend == "flame" else "tasklets.data"
+    data_module = importlib.import_module(module_name)
+    return data_module.build_dataset, data_module.build_dataloader
+
+
 # Enable debug tracing on failure: https://pytorch.org/docs/stable/elastic/errors.html
 @record
 def main(job_config: JobConfig):
     logger.info(f"Starting job: {job_config.job.description}")
+    checkpoint_disabled = job_config.checkpoint.disable_checkpoint
+    data_backend = job_config.training.data_backend
+    build_dataset_fn, build_dataloader_fn = resolve_data_backend(data_backend)
+    logger.info(f"Using data backend: {data_backend} ({build_dataset_fn.__module__})")
 
     if job_config.experimental.custom_model_path:
         utils.import_module_from_path(job_config.experimental.custom_model_path)
@@ -87,8 +146,10 @@ def main(job_config: JobConfig):
     device_module.set_device(device)
     ft_manager = init_ft_manager(job_config)
 
+    if checkpoint_disabled:
+        logger.info("Checkpointing is disabled; checkpoint load/save paths will be skipped.")
     run_specific_repo_id = None
-    if getattr(job_config.checkpoint, "hf_upload_enabled", False):
+    if not checkpoint_disabled and getattr(job_config.checkpoint, "hf_upload_enabled", False):
         hf_repo_base = getattr(job_config.checkpoint, "hf_repo_base_name", None)
         if hf_repo_base:
             # Generate timestamp (adjust format if desired)
@@ -169,7 +230,7 @@ def main(job_config: JobConfig):
         if job_config.training.dataset_name is not None
         else ""
     )
-    dataset = build_dataset(
+    dataset = build_dataset_fn(
         dataset=job_config.training.dataset,
         dataset_name=job_config.training.dataset_name,
         dataset_split=job_config.training.dataset_split,
@@ -183,7 +244,7 @@ def main(job_config: JobConfig):
     )
 
     logger.info("Building dataloader...")
-    dataloader = build_dataloader(
+    dataloader = build_dataloader_fn(
         dataset=dataset,
         tokenizer=tokenizer,
         rank=dp_rank,
@@ -195,8 +256,75 @@ def main(job_config: JobConfig):
         num_workers=job_config.training.num_workers,
         pin_memory=job_config.training.pin_memory,
         persistent_workers=job_config.training.persistent_workers,
-        snapshot_every_n_steps=job_config.checkpoint.interval,
+        snapshot_every_n_steps=job_config.checkpoint.interval if not checkpoint_disabled else None,
     )
+    validation_dataloader = None
+    validation_data_iterator = None
+    validation_enabled = (
+        job_config.training.validation_interval > 0
+        and job_config.training.validation_steps > 0
+    )
+    if job_config.training.enable_early_stopping and not validation_enabled:
+        logger.warning(
+            "Early stopping is enabled, but validation is disabled. "
+            "Set --training.validation_interval > 0 and --training.validation_steps > 0 "
+            "to activate early stopping checks."
+        )
+    if validation_enabled:
+        validation_dataset = build_dataset_fn(
+            dataset=(
+                job_config.training.validation_dataset
+                or job_config.training.dataset
+            ),
+            dataset_name=(
+                job_config.training.validation_dataset_name
+                if job_config.training.validation_dataset_name is not None
+                else job_config.training.dataset_name
+            ),
+            dataset_split=job_config.training.validation_dataset_split,
+            data_dir=(
+                job_config.training.validation_data_dir
+                if job_config.training.validation_data_dir is not None
+                else job_config.training.data_dir
+            ),
+            data_files=(
+                job_config.training.validation_data_files
+                if job_config.training.validation_data_files is not None
+                else job_config.training.data_files
+            ),
+            data_probs=(
+                job_config.training.validation_data_probs
+                if job_config.training.validation_data_probs is not None
+                else job_config.training.data_probs
+            ),
+            streaming=job_config.training.streaming,
+            dp_degree=dp_degree,
+            num_workers=job_config.training.num_workers,
+            seed=job_config.training.seed,
+        )
+        validation_dataloader = build_dataloader_fn(
+            dataset=validation_dataset,
+            tokenizer=tokenizer,
+            rank=dp_rank,
+            world_size=dp_degree,
+            batch_size=(
+                job_config.training.validation_batch_size
+                or job_config.training.batch_size
+            ),
+            seq_len=job_config.training.seq_len,
+            context_len=job_config.training.context_len,
+            varlen=job_config.training.varlen,
+            num_workers=job_config.training.num_workers,
+            pin_memory=job_config.training.pin_memory,
+            persistent_workers=job_config.training.persistent_workers,
+            snapshot_every_n_steps=None,
+        )
+        validation_data_iterator = iter(validation_dataloader)
+        logger.info(
+            f"Validation enabled: interval={job_config.training.validation_interval}, "
+            f"steps={job_config.training.validation_steps}, "
+            f"split={job_config.training.validation_dataset_split}"
+        )
 
     logger.info(f"Loading model config from {job_config.model.config}")
     model_config = AutoConfig.from_pretrained(job_config.model.config)
@@ -284,6 +412,7 @@ def main(job_config: JobConfig):
             # apply SPMD-style PT-D techniques
             train_spec.parallelize_fn(m, world_mesh, parallel_dims, job_config)
             m.to_empty(device=init_device)
+            _reinit_fla_mixers(m)
             with torch.no_grad():
                 m.post_init()
             m.train()
@@ -294,6 +423,7 @@ def main(job_config: JobConfig):
         # apply PT-D Tensor Parallel, activation checkpointing, torch.compile, Data Parallel
         train_spec.parallelize_fn(model, world_mesh, parallel_dims, job_config)
         model.to_empty(device=init_device)
+        _reinit_fla_mixers(model)
         with torch.no_grad():
             model.post_init()
         model.train()
@@ -320,28 +450,31 @@ def main(job_config: JobConfig):
     train_state = TrainState()
 
     # load initial checkpoint
-    checkpoint = CheckpointManager(
-        dataloader=dataloader,
-        model_parts=model_parts,
-        optimizers=optimizers,
-        lr_schedulers=lr_schedulers,
-        states={"train_state": train_state},
-        job_config=job_config,
-        ft_manager=ft_manager,
-    )
+    checkpoint = None
+    if not checkpoint_disabled:
+        checkpoint = CheckpointManager(
+            dataloader=dataloader,
+            model_parts=model_parts,
+            optimizers=optimizers,
+            lr_schedulers=lr_schedulers,
+            states={"train_state": train_state},
+            job_config=job_config,
+            ft_manager=ft_manager,
+        )
 
     if job_config.checkpoint.create_seed_checkpoint:
         assert world_size == 1, (
             "Must create seed checkpoint using a single device, to disable sharding"
         )
-        assert job_config.checkpoint.enable_checkpoint, (
+        assert checkpoint_enabled, (
             "Must enable checkpointing when creating a seed checkpoint"
         )
         checkpoint.save(curr_step=0, force=True)
         logger.info("Created seed checkpoint")
         return
 
-    checkpoint.load(step=job_config.checkpoint.load_step)
+    if not checkpoint_disabled:
+        checkpoint.load(step=job_config.checkpoint.load_step)
     metric_logger = build_metrics_processor(job_config, parallel_dims)
     # Set dependent attributes for metric_logger
     metric_logger.num_flops_per_token = num_flops_per_token
@@ -372,6 +505,50 @@ def main(job_config: JobConfig):
         job_config.training.mixed_precision_param,
         device_type,
     )
+
+    def _prepare_batch_inputs(batch):
+        input_ids = batch["input_ids"].to(device_type)
+        labels = batch["labels"].to(device_type)
+        cu_seqlens = (
+            batch["cu_seqlens"].to(device_type) if "cu_seqlens" in batch else None
+        )
+        if cu_seqlens is not None:
+            position_ids = prepare_position_ids(cu_seqlens).to(torch.int32)
+        else:
+            position_ids = (
+                torch.arange(0, input_ids.shape[1], device=device_type)
+                .repeat(input_ids.shape[0], 1)
+                .to(torch.int32)
+            )
+        optional_context_parallel_ctx = (
+            dist_utils.create_context_parallel_ctx(
+                cp_mesh=world_mesh["cp"],
+                cp_buffers=[input_ids, labels, position_ids],
+                cp_seq_dims=[1, 1, 1],
+                cp_no_restore_buffers={input_ids, labels, position_ids},
+                cp_rotate_method=job_config.experimental.context_parallel_rotate_method,
+            )
+            if parallel_dims.cp_enabled
+            else None
+        )
+        return input_ids, labels, cu_seqlens, position_ids, optional_context_parallel_ctx
+
+    def _compute_global_loss_stats(step_loss):
+        if (
+            parallel_dims.dp_replicate_enabled
+            or parallel_dims.dp_shard_enabled
+            or parallel_dims.cp_enabled
+        ):
+            detached_loss = step_loss.detach()
+            return (
+                dist_utils.dist_mean(detached_loss, world_mesh["dp_cp"]),
+                dist_utils.dist_max(detached_loss, world_mesh["dp_cp"]),
+            )
+        step_loss_item = step_loss.item()
+        return step_loss_item, step_loss_item
+
+    def _to_float(value):
+        return value.item() if torch.is_tensor(value) else float(value)
 
     # variables used to keep info for metrics logging
     device_memory_monitor.reset_peak_stats()
@@ -410,6 +587,19 @@ def main(job_config: JobConfig):
         f"{color.green}  Number of parameters = {model_param_count:,} {color.reset}"
     )
 
+    # Initialize early stopping manager if enabled
+    early_stopping = EarlyStoppingManager(
+        patience=job_config.training.early_stopping_patience,
+        threshold=job_config.training.early_stopping_threshold,
+        enabled=job_config.training.enable_early_stopping,
+    )
+    if early_stopping.enabled:
+        logger.info(
+            f"{color.cyan}Early stopping enabled: "
+            f"validation_loss_threshold={early_stopping.threshold}, "
+            f"required_consecutive_checks={early_stopping.patience}{color.reset}"
+        )
+
     with (
         maybe_enable_profiling(
             job_config, global_step=train_state.step
@@ -431,6 +621,7 @@ def main(job_config: JobConfig):
                 data_load_start = time.perf_counter()
                 batch = next(data_iterator)
                 input_ids, labels = batch["input_ids"], batch["labels"]
+                # logger.info(f"input_ids shape {input_ids.shape} and labels shape {labels.shape}")
 
                 # Update metrics processor state before forward/backward
                 metric_logger.ntokens_since_last_log += labels.numel()
@@ -531,7 +722,8 @@ def main(job_config: JobConfig):
             )
 
             # optimizer step
-            checkpoint.maybe_wait_for_staging()
+            if not checkpoint_disabled:
+                checkpoint.maybe_wait_for_staging()
             if job_config.training.skip_nan_inf and (
                 grad_norm.isnan() or grad_norm.isinf()
             ):
@@ -544,28 +736,66 @@ def main(job_config: JobConfig):
                 optimizers.step()
             lr_schedulers.step()
 
+            early_stop_triggered = False
+            validation_extra_metrics = {}
+            should_run_validation = validation_dataloader is not None and (
+                train_state.step % job_config.training.validation_interval == 0
+                or train_state.step == job_config.training.steps
+            )
+            if should_run_validation:
+                model_was_training = model.training
+                model.eval()
+                validation_losses = []
+                with torch.no_grad():
+                    for _ in range(job_config.training.validation_steps):
+                        try:
+                            validation_batch = next(validation_data_iterator)
+                        except StopIteration:
+                            validation_data_iterator = iter(validation_dataloader)
+                            validation_batch = next(validation_data_iterator)
+                        (
+                            val_input_ids,
+                            val_labels,
+                            val_cu_seqlens,
+                            val_position_ids,
+                            val_optional_context_parallel_ctx,
+                        ) = _prepare_batch_inputs(validation_batch)
+                        with train_context(val_optional_context_parallel_ctx):
+                            with maybe_enable_amp:
+                                val_output = model(
+                                    input_ids=val_input_ids,
+                                    labels=val_labels,
+                                    position_ids=val_position_ids,
+                                    cu_seqlens=val_cu_seqlens,
+                                )
+                        validation_losses.append(val_output.loss.detach())
+                if model_was_training:
+                    model.train()
+
+                if validation_losses:
+                    validation_loss = torch.mean(torch.stack(validation_losses))
+                    validation_avg_loss, validation_max_loss = _compute_global_loss_stats(
+                        validation_loss
+                    )
+                    validation_extra_metrics = {
+                        "validation/loss": _to_float(validation_avg_loss),
+                        "validation/max_loss": _to_float(validation_max_loss),
+                    }
+                    logger.info(
+                        f"{color.cyan}validation: loss={_to_float(validation_avg_loss):.6f} "
+                        f"max_loss={_to_float(validation_max_loss):.6f}{color.reset}"
+                    )
+                    
+                    # Check early stopping condition
+                    if early_stopping.check(_to_float(validation_avg_loss)):
+                        logger.warning(
+                            f"{color.red}Early stopping triggered at step {train_state.step}{color.reset}"
+                        )
+                        early_stop_triggered = True
+
             # log metrics - Use MetricsProcessor
             if metric_logger.should_log(train_state.step):
-                if (
-                    parallel_dims.dp_replicate_enabled
-                    or parallel_dims.dp_shard_enabled
-                    or parallel_dims.cp_enabled
-                ):
-                    loss = loss.detach()
-                    # Use dist_mean/max on the accumulated loss for the step
-                    global_avg_loss, global_max_loss = (
-                        dist_utils.dist_mean(
-                            loss,
-                            world_mesh["dp_cp"],
-                        ),
-                        dist_utils.dist_max(
-                            loss,
-                            world_mesh["dp_cp"],
-                        ),
-                    )
-                else:
-                    # Scale back the loss before logging
-                    global_avg_loss = global_max_loss = loss.item()
+                global_avg_loss, global_max_loss = _compute_global_loss_stats(loss)
 
                 # Update train state tokens and elapsed time
                 time_now = time.perf_counter()
@@ -589,28 +819,44 @@ def main(job_config: JobConfig):
                     * (job_config.training.steps - train_state.step)
                     / train_state.step
                 )
+                extra_metrics = {
+                    "optimizer/lr": last_lr,
+                    "optimizer/grad_norm": grad_norm.item(),
+                    "optimizer/skipped_step": train_state.skipped_step,
+                }
+                extra_metrics.update(validation_extra_metrics)
                 metric_logger.log(
                     train_state.step,
                     global_avg_loss,
                     global_max_loss,
-                    extra_metrics={
-                        "optimizer/lr": last_lr,
-                        "optimizer/grad_norm": grad_norm.item(),
-                        "optimizer/skipped_step": train_state.skipped_step,
-                    },
+                    extra_metrics=extra_metrics,
                 )
 
                 logger.info(
                     f"{color.blue}lr: {last_lr:.4e} gnorm: {grad_norm:5.2f} "
                     f"{color.magenta}[{str(train_state.elapsed).split('.')[0]:>8}<{str(eta).split('.')[0]:>8}]{color.reset}"
                 )
+            elif validation_extra_metrics:
+                # Emit validation metrics even when this isn't a regular training log step.
+                global_avg_loss, global_max_loss = _compute_global_loss_stats(loss)
+                metric_logger.log(
+                    train_state.step,
+                    global_avg_loss,
+                    global_max_loss,
+                    extra_metrics=validation_extra_metrics,
+                )
 
-            checkpoint.save(
-                train_state.step, force=(train_state.step == job_config.training.steps)
-            )
+            if not checkpoint_disabled:
+                checkpoint.save(
+                    train_state.step,
+                    force=(
+                        train_state.step == job_config.training.steps
+                        or early_stop_triggered
+                    ),
+                )
 
             if torch.distributed.get_rank() == 0:
-                if job_config.checkpoint.enable_checkpoint:
+                if not checkpoint_disabled:
                     hf_target_path = None
                     dcp_save_path = os.path.join(job_config.job.dump_folder, job_config.checkpoint.folder, f"step-{train_state.step}") 
 
@@ -657,6 +903,9 @@ def main(job_config: JobConfig):
                                 )                               
                             except Exception as e:
                                 logger.error(f"Failed during HF Hub upload for step {train_state.step}: {e}", exc_info=True)
+
+            if early_stop_triggered:
+                break
 
             # signal the profiler that the next profiling step has started
             if torch_profiler:

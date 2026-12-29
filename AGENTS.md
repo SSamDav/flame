@@ -107,3 +107,13 @@ There is also `hosted:edge:add <graph_node_id> <source> <target>`, a semantic ed
 - Record negative results as nodes too, with the numbers, so they are not repeated.
 - Put open questions the owner must answer in a decision node tagged `open`, linked to the hypotheses it blocks.
 - Do not commit unrelated changes with research changes. Commit code and configs separately from graph edits, with a message that names the node ids involved.
+
+## Durable research controller prototype
+
+`research/` contains an experimental local controller; read `research/README.md` before using it.
+It does not publish to Flywheel, verify preregistration, enforce model constraints or GPU/LLM
+budgets, or automatically execute the Tasklets protocol. Follow the scientific and graph rules
+above. Verify the protocol node manually before running and do not treat screening as replication.
+Use `uv run --no-project python -m research.cli --help` for the standard-library control plane.
+Persist the database and artefacts; reconcile interrupted processes and validate checkpoints
+before recovery. Experiment commands are unsandboxed.

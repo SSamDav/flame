@@ -29,6 +29,9 @@ dependencies = [
     'tensorboard',
 ]
 
+[project.scripts]
+research = "research.cli:entrypoint"
+
 [project.optional-dependencies]
 dev = ["pytest"]
 

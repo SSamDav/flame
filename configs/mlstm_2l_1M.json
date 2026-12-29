@@ -1,0 +1,22 @@
+{
+  "backend": "auto",
+  "bos_token_id": 1,
+  "conv_kernel": 4,
+  "eos_token_id": 2,
+  "forget_bias_init": "linspace",
+  "fuse_cross_entropy": true,
+  "fuse_norm": true,
+  "fuse_swiglu": true,
+  "hidden_size": 64,
+  "in_proj": "dense",
+  "initializer_range": 0.02,
+  "mixer_hidden_size": 128,
+  "mlstm_bias": true,
+  "model_type": "mlstm",
+  "norm_eps": 1e-06,
+  "num_heads": 4,
+  "num_hidden_layers": 2,
+  "tie_word_embeddings": false,
+  "use_cache": true,
+  "vocab_size": 292
+}

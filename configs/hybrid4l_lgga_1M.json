@@ -1,0 +1,45 @@
+{
+    "allow_neg_eigval": false,
+    "attn": {
+        "layers": [
+            3
+        ],
+        "num_heads": 2,
+        "num_kv_heads": 2,
+        "qkv_bias": false,
+        "rope_theta": null,
+        "window_size": null
+    },
+    "attn_mode": "chunk",
+    "bos_token_id": 1,
+    "conv_bias": false,
+    "conv_size": 4,
+    "eos_token_id": 2,
+    "expand_v": 1,
+    "fuse_cross_entropy": true,
+    "fuse_norm": true,
+    "fuse_swiglu": true,
+    "head_dim": 32,
+    "hidden_act": "swish",
+    "hidden_size": 64,
+    "initializer_range": 0.02,
+    "lstm_bias": true,
+    "max_position_embeddings": 1024,
+    "mixer_types": [
+        "lstm",
+        "gdn",
+        "gdn",
+        "attn"
+    ],
+    "model_type": "hybrid",
+    "norm_eps": 1e-06,
+    "num_heads": 2,
+    "num_hidden_layers": 4,
+    "num_v_heads": null,
+    "output_gate_activation": "swish",
+    "tie_word_embeddings": false,
+    "use_cache": true,
+    "use_gate": true,
+    "use_short_conv": true,
+    "vocab_size": 292
+}

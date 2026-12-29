@@ -309,6 +309,13 @@ class JobConfig:
             help="Dataset to use, with comma separated values",
         )
         self.parser.add_argument(
+            "--training.data_backend",
+            type=str,
+            default="flame",
+            choices=["flame", "tasklets"],
+            help="Data backend to use for dataset/dataloader construction.",
+        )
+        self.parser.add_argument(
             "--training.dataset_name",
             default=None,
             help="The name of the dataset config, with comma separated values if provided",
@@ -317,6 +324,54 @@ class JobConfig:
             "--training.dataset_split",
             default=None,
             help="Dataset split to use, with comma separated values if provided",
+        )
+        self.parser.add_argument(
+            "--training.validation_interval",
+            type=int,
+            default=0,
+            help="Run validation every N training steps. Set to 0 to disable validation.",
+        )
+        self.parser.add_argument(
+            "--training.validation_steps",
+            type=int,
+            default=10,
+            help="Number of validation batches to evaluate per validation run.",
+        )
+        self.parser.add_argument(
+            "--training.validation_dataset",
+            default=None,
+            help="Optional validation dataset override. Defaults to --training.dataset when unset.",
+        )
+        self.parser.add_argument(
+            "--training.validation_dataset_name",
+            default=None,
+            help="Optional validation dataset_name override. Defaults to --training.dataset_name when unset.",
+        )
+        self.parser.add_argument(
+            "--training.validation_dataset_split",
+            default="validation",
+            help="Validation dataset split to use.",
+        )
+        self.parser.add_argument(
+            "--training.validation_data_dir",
+            default=None,
+            help="Optional validation data_dir override. Defaults to --training.data_dir when unset.",
+        )
+        self.parser.add_argument(
+            "--training.validation_data_files",
+            default=None,
+            help="Optional validation data_files override. Defaults to --training.data_files when unset.",
+        )
+        self.parser.add_argument(
+            "--training.validation_data_probs",
+            default=None,
+            help="Optional validation data_probs override. Defaults to --training.data_probs when unset.",
+        )
+        self.parser.add_argument(
+            "--training.validation_batch_size",
+            type=int,
+            default=None,
+            help="Optional per-device validation batch size. Defaults to --training.batch_size when unset.",
         )
         self.parser.add_argument(
             "--training.data_dir",
@@ -439,6 +494,23 @@ class JobConfig:
             "--training.compile",
             action="store_true",
             help="Whether to compile the model",
+        )
+        self.parser.add_argument(
+            "--training.enable_early_stopping",
+            action="store_true",
+            help="Whether to enable early stopping based on validation loss threshold",
+        )
+        self.parser.add_argument(
+            "--training.early_stopping_patience",
+            type=int,
+            default=3,
+            help="Number of consecutive validation checks with loss <= --training.early_stopping_threshold before stopping training",
+        )
+        self.parser.add_argument(
+            "--training.early_stopping_threshold",
+            type=float,
+            default=0.0,
+            help="Absolute validation loss threshold for early stopping",
         )
         self.parser.add_argument(
             "--training.gc_freq",
@@ -610,6 +682,11 @@ class JobConfig:
             "--checkpoint.enable_checkpoint",
             action="store_true",
             help="Whether to enable checkpoint",
+        )
+        self.parser.add_argument(
+            "--checkpoint.disable_checkpoint",
+            action="store_true",
+            help="Disable checkpoint loading, saving, and dataloader snapshots.",
         )
         self.parser.add_argument(
             "--checkpoint.folder",
@@ -952,6 +1029,16 @@ class JobConfig:
         # TODO: Add more mandatory validations
         assert self.model.config
         assert self.model.tokenizer_path
+        assert self.training.validation_interval >= 0, (
+            "--training.validation_interval must be >= 0"
+        )
+        assert self.training.validation_steps >= 0, (
+            "--training.validation_steps must be >= 0"
+        )
+        if self.training.validation_batch_size is not None:
+            assert self.training.validation_batch_size > 0, (
+                "--training.validation_batch_size must be > 0 when set"
+            )
 
     def _get_string_list_argument_names(self) -> list[str]:
         """Get the parser argument names of type `string_list`."""
