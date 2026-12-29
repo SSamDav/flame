@@ -238,7 +238,7 @@ def run_auto(db_path, campaign_id, *, call=command):
                 prompt=('Choose one falsifiable general two-layer Tasklets experiment. Return ONLY JSON: '
                   'action experiment or stop; experiment requires hypothesis, change, success_criterion, rejection_criterion, '
                   'parent_node_id from supplied nodes, optional base_round_id referring to a published prior round, and patch '
-                  '(a git-compatible unified diff against that base round, or against baseline if omitted); it must apply under `git apply --recount`, so copy every context line verbatim from the current file and make each hunk header count match its body exactly. '
+                  '(a git-compatible unified diff against that base round, or against baseline if omitted); it must apply under `git apply --recount`: read the files you intend to change first, copy every context line verbatim from what you actually read, keep the line numbers accurate, and make each hunk header count match its body exactly. '
                   'Stop requires reason. Do not select on test data. Follow AGENTS.md. Do not repeat rejected work. '
                   'Use one change with an explicit mechanism. Source code is in the current repository.\n' +
                   json.dumps({'contract':dict(contract,splits={'train':contract['splits']['train'],'validation':contract['splits']['validation']}),'graph':graph,'nodes':nodes,'previous_results':prior,'steering':instructions},ensure_ascii=False))
@@ -275,10 +275,23 @@ def run_auto(db_path, campaign_id, *, call=command):
                 patch=run_dir/'candidate.patch'; patch.write_text(p['patch'])
                 NL = chr(10)
                 def repair(error, current):
+                    # The model invents context lines: it was writing hunks from memory, not from the
+                    # file. Hand it the real text of the files its own patch names, so the next attempt
+                    # can copy context verbatim instead of guessing.
+                    named = []
+                    for line in current.split(chr(10)):
+                        if line.startswith('+++ b/'):
+                            named.append(line[6:].strip())
+                    bodies = []
+                    for name in named:
+                        target = code/name
+                        if target.is_file():
+                            bodies.append('### ' + name + chr(10) + target.read_text()[:40000])
                     prompt=('This git patch failed to apply. Return ONLY JSON: {"patch": "<corrected git-compatible unified diff>"}. '
                             'Keep the same intent and the same files. Copy every context line verbatim from the files '
                             'in this repository, and make each hunk header count match its body exactly.' + NL + NL
-                            + 'Error:' + NL + error + NL + NL + 'Patch:' + NL + current)
+                            + 'Error:' + NL + error + NL + NL + 'Patch:' + NL + current
+                            + NL + NL + 'Current contents of the files it touches:' + NL + (NL + NL).join(bodies))
                     out=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the corrected JSON.'],cwd=str(src),stdin=prompt)
                     decision=out['decision'] if isinstance(out,dict) and 'decision' in out else out
                     if isinstance(decision,dict) and isinstance(decision.get('patch'),str) and decision['patch'].strip():
