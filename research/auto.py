@@ -166,6 +166,35 @@ def _write_json(path, data):
     os.replace(tmp,path)
 
 
+def _apply_patch(code, patch_path, repair, attempts=3):
+    """Apply a model-written patch, giving the model bounded chances to repair it.
+
+    A hand-written unified diff is the most fragile thing we ask the model for, and it fails
+    in two ways we have seen for real: hunk headers whose counts do not match their body
+    (--recount fixes that on its own) and context lines that do not exist in the file.
+    Neither is worth abandoning a round over, so the model gets git's error back and a bounded
+    number of retries before the campaign blocks.
+    """
+    last = ''
+    for attempt in range(attempts):
+        # -v so the error names the context that did not match: 'patch does not apply' alone
+        # tells the model nothing it can act on.
+        result = subprocess.run(['git', 'apply', '--recount', '--check', '-v', str(patch_path)],
+                                cwd=code, text=True, capture_output=True)
+        if result.returncode == 0:
+            subprocess.run(['git', 'apply', '--recount', str(patch_path)], cwd=code, check=True, capture_output=True)
+            return attempt
+        last = (result.stderr or result.stdout).strip()[:2000]
+        if attempt + 1 >= attempts:
+            break
+        current = patch_path.read_text()
+        fixed = repair(last, current)
+        if not fixed or fixed.strip() == current.strip():
+            break
+        patch_path.write_text(fixed)
+    raise AutoError('patch does not apply after %d attempt(s): %s' % (attempts, last))
+
+
 def run_auto(db_path, campaign_id, *, call=command):
     store = Store(db_path)
     store.db.execute('''CREATE TABLE IF NOT EXISTS auto_rounds(
@@ -209,7 +238,7 @@ def run_auto(db_path, campaign_id, *, call=command):
                 prompt=('Choose one falsifiable general two-layer Tasklets experiment. Return ONLY JSON: '
                   'action experiment or stop; experiment requires hypothesis, change, success_criterion, rejection_criterion, '
                   'parent_node_id from supplied nodes, optional base_round_id referring to a published prior round, and patch '
-                  '(a git-compatible unified diff against that base round, or against baseline if omitted). '
+                  '(a git-compatible unified diff against that base round, or against baseline if omitted); it must apply under `git apply --recount`, so copy every context line verbatim from the current file and make each hunk header count match its body exactly. '
                   'Stop requires reason. Do not select on test data. Follow AGENTS.md. Do not repeat rejected work. '
                   'Use one change with an explicit mechanism. Source code is in the current repository.\n' +
                   json.dumps({'contract':dict(contract,splits={'train':contract['splits']['train'],'validation':contract['splits']['validation']}),'graph':graph,'nodes':nodes,'previous_results':prior,'steering':instructions},ensure_ascii=False))
@@ -244,8 +273,22 @@ def run_auto(db_path, campaign_id, *, call=command):
                 subprocess.run(['git','clone','--no-hardlinks','--no-checkout',str(base_source),str(code)],check=True,capture_output=True)
                 subprocess.run(['git','checkout','--detach',base_commit],cwd=code,check=True,capture_output=True)
                 patch=run_dir/'candidate.patch'; patch.write_text(p['patch'])
-                subprocess.run(['git','apply','--check',str(patch)],cwd=code,check=True,capture_output=True)
-                subprocess.run(['git','apply',str(patch)],cwd=code,check=True,capture_output=True)
+                NL = chr(10)
+                def repair(error, current):
+                    prompt=('This git patch failed to apply. Return ONLY JSON: {"patch": "<corrected git-compatible unified diff>"}. '
+                            'Keep the same intent and the same files. Copy every context line verbatim from the files '
+                            'in this repository, and make each hunk header count match its body exactly.' + NL + NL
+                            + 'Error:' + NL + error + NL + NL + 'Patch:' + NL + current)
+                    out=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the corrected JSON.'],cwd=str(src),stdin=prompt)
+                    decision=out['decision'] if isinstance(out,dict) and 'decision' in out else out
+                    if isinstance(decision,dict) and isinstance(decision.get('patch'),str) and decision['patch'].strip():
+                        p['patch']=decision['patch']
+                        def save_patch():
+                            store.db.execute('UPDATE auto_rounds SET proposal=? WHERE id=?',(json.dumps(p),rid))
+                        store.transaction(save_patch)
+                        return decision['patch']
+                    return None
+                _apply_patch(code, patch, repair)
                 changed=subprocess.run(['git','diff','--name-only'],cwd=code,text=True,capture_output=True,check=True).stdout.splitlines()
                 changed += subprocess.run(['git','ls-files','--others','--exclude-standard'],cwd=code,text=True,capture_output=True,check=True).stdout.splitlines()
                 allowed=a['allowed_paths']
