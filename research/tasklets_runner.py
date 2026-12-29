@@ -43,7 +43,10 @@ def main(input_path, output_path):
     if sha(candidate)!=inp['candidate_commit'] or sha(control)!=base: raise ValueError('checkout commit mismatch')
     env=os.environ.copy(); env['WANDB_MODE']='disabled'; env['TOKENIZERS_PARALLELISM']='false'
     # The same installed environment and fixed recipe apply to both arms.
-    inspector='''import json,sys\nimport fla,custom_models\nfrom transformers import AutoConfig,AutoModelForCausalLM\nc=AutoConfig.from_pretrained(sys.argv[1]); m=AutoModelForCausalLM.from_config(c); print(json.dumps({"layers":c.num_hidden_layers,"parameters":sum(p.numel() for p in m.parameters())}))'''
+    # The shim must be installed before anything builds a model: fla.layers.attn raises at
+    # construction time, so without it this inspection fails and every job dies here.
+    # tools/with_sdpa.py documents the same requirement for conversion and evaluation.
+    inspector='''import json,sys\nimport tools.sdpa_attn_compat as _compat\n_compat.install()\nimport fla,custom_models\nfrom transformers import AutoConfig,AutoModelForCausalLM\nc=AutoConfig.from_pretrained(sys.argv[1]); m=AutoModelForCausalLM.from_config(c); print(json.dumps({"layers":c.num_hidden_layers,"parameters":sum(p.numel() for p in m.parameters())}))'''
     inspected=subprocess.run([python,'-c',inspector,str(candidate/config)],cwd=candidate,env=env,text=True,capture_output=True,check=True)
     info=json.loads(inspected.stdout.splitlines()[-1])
     checked_control=subprocess.run([python,'-c',inspector,str(control/config)],cwd=control,env=env,text=True,capture_output=True,check=True)
