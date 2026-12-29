@@ -83,7 +83,10 @@ def main() -> None:
             continue
         val, lr, best = min(scored)
         print(f"  {c['arch']}/{c['task']}/seed{seed}: lr={lr} validation/loss={val:.6f}", flush=True)
-        out_csv = f"results/{args.prefix}_lr{lr}_seed{seed}__{c['task']}.csv"
+        # The arm belongs in the name: without it two arms under one prefix write to the same
+        # file, which then holds two models, and research/evaluate.aggregate refuses a file
+        # that is not exactly one row (results/pathrep_lr1e-3_seed201__counting.csv was this).
+        out_csv = f"results/{args.prefix}_{c['arch']}_lr{lr}_seed{seed}__{c['task']}.csv"
         evaluate(args.prefix, c, seed, lr, best, out_csv)
         rows.append({"arch": c["arch"], "task": c["task"], "seed": seed, "lr": lr,
                      "validation/loss": val, "run": str(best), "results_csv": out_csv})
