@@ -236,7 +236,7 @@ def run_auto(db_path, campaign_id, *, call=command):
             if row['state']=='prepared':
                 values={'title':p['hypothesis'], 'content':json.dumps({'round_id':rid,'hypothesis':p['hypothesis'],'change':p['change'],'success_criterion':p['success_criterion'],'rejection_criterion':p['rejection_criterion'],'candidate_commit':row['candidate_commit'],'control_commit':row['control_commit'],'tasks':list(TASKS),'seeds':a['seeds'],'splits':{'train':contract['splits']['train'],'validation':contract['splits']['validation']},'runner_argv':a['runner_argv'],'runner_settings':a.get('runner_settings',{}),'max_parameters':a['max_parameters'],'max_param_delta':a['max_param_delta'],'positive_control_node_id':a['positive_control_node_id'],'dataset_splits_verified':a['dataset_splits_verified'],'candidate_bundle':str(run_dir/'candidate.bundle'),'base_round_id':p.get('base_round_id')},indent=2)}
                 vf=run_dir/'protocol.json'; _write_json(vf,values)
-                node=call(['flywheel','hosted:node:create','--parent',p['parent_node_id'],'--values-file',str(vf),'--idempotency-key',rid,'--message','Preregister Tasklets experiment','--format','json'],cwd=str(src))
+                node=call(['flywheel','hosted:node:create','--parent',p['parent_node_id'],'--values-file',str(vf),'--idempotency-key',rid,'--format','json'],cwd=str(src))
                 node_id=_get_id(node); call(['flywheel','hosted:node:get',node_id,'--format','json'],cwd=str(src))
                 store.db.execute("UPDATE auto_rounds SET state='registered',node_id=? WHERE id=?",(node_id,rid)); continue
             if row['state']=='registered':
@@ -266,7 +266,7 @@ def run_auto(db_path, campaign_id, *, call=command):
                 values={'title':'Tasklets experiment failed: '+p['hypothesis'], 'content':json.dumps({'round_id':rid,'protocol_node_id':row['node_id'],'failure':json.loads(row['result']),'candidate_commit':row['candidate_commit']},indent=2)}
                 vf=run_dir/'failure.json'; _write_json(vf,values)
                 key=str(uuid.uuid5(uuid.UUID(rid),'failure'))
-                node=call(['flywheel','hosted:node:create','--parent',row['node_id'],'--values-file',str(vf),'--idempotency-key',key,'--message','Record Tasklets execution failure','--format','json'],cwd=str(src))
+                node=call(['flywheel','hosted:node:create','--parent',row['node_id'],'--values-file',str(vf),'--idempotency-key',key,'--format','json'],cwd=str(src))
                 node_id=_get_id(node); call(['flywheel','hosted:node:get',node_id,'--format','json'],cwd=str(src))
                 def failed():
                     store.db.execute("UPDATE auto_rounds SET state='failure_published',result_node_id=? WHERE id=?",(node_id,rid))
@@ -279,7 +279,7 @@ def run_auto(db_path, campaign_id, *, call=command):
                 result=json.loads(row['result']); values={'title':'Tasklets experiment result: '+p['hypothesis'], 'content':json.dumps({'round_id':rid,'protocol_node_id':row['node_id'],'result':result,'rejection_criterion':p['rejection_criterion']},indent=2)}
                 vf=run_dir/'result.json'; _write_json(vf,values)
                 key=str(uuid.uuid5(uuid.UUID(rid),'result'))
-                node=call(['flywheel','hosted:node:create','--parent',row['node_id'],'--values-file',str(vf),'--idempotency-key',key,'--message','Record Tasklets result','--format','json'],cwd=str(src))
+                node=call(['flywheel','hosted:node:create','--parent',row['node_id'],'--values-file',str(vf),'--idempotency-key',key,'--format','json'],cwd=str(src))
                 node_id=_get_id(node); call(['flywheel','hosted:node:get',node_id,'--format','json'],cwd=str(src))
                 def done():
                     store.db.execute("UPDATE auto_rounds SET state='published',result_node_id=? WHERE id=?",(node_id,rid))

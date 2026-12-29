@@ -33,4 +33,25 @@ class PlannerTests(unittest.TestCase):
             return {'action':'experiment','reason':'test','job':job} if argv[0]=='pi' else {}
         with self.assertRaises(PlannerError): select_next(self.db,'c',workdir='.',model='m',node_ids=['n'],call=fake)
 
+    def test_reads_real_pi_json_event_stream(self):
+        """A real `pi --mode json` prints an event stream, not one JSON object.
+
+        This runs through the default command runner (a real subprocess), so it fails if
+        the planner drops --mode json or json.loads the whole stdout.
+        """
+        import os, sys
+        fake_bin = Path(self.tmp.name)/'bin'; fake_bin.mkdir()
+        pi = fake_bin/'pi'
+        pi.write_text('#!'+sys.executable+"\nimport json\nprint(json.dumps({'type':'turn_start'}))\nprint(json.dumps({'type':'message_end','message':{'role':'assistant','content':[{'type':'text','text':json.dumps({'action':'stop','reason':'no eligible experiment'})}]}}))\n")
+        pi.chmod(0o755)
+        fw = fake_bin/'flywheel'
+        fw.write_text('#!'+sys.executable+"\nimport json\nprint(json.dumps({'nodes':[]}))\n")
+        fw.chmod(0o755)
+        old = os.environ['PATH']; os.environ['PATH'] = str(fake_bin)+os.pathsep+old
+        try:
+            result = select_next(self.db, 'c', workdir=self.tmp.name, model='test-model', node_ids=['node'])
+        finally:
+            os.environ['PATH'] = old
+        self.assertEqual(result['action'], 'stop')
+
 if __name__ == '__main__': unittest.main()

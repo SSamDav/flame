@@ -7,10 +7,10 @@ proposal before submission. It is not a full autonomous execution loop.
 from __future__ import annotations
 
 import json
-import subprocess
 import time
 from typing import Callable
 
+from .auto import AutoError, command
 from .contract import validate_job
 from .store import Store
 
@@ -19,19 +19,20 @@ class PlannerError(RuntimeError):
     pass
 
 
-def _json_command(argv, *, cwd, stdin=None):
+def _command(argv, *, cwd, stdin=None):
+    """Same parser as the autonomous loop, so `next` and `auto` read Pi identically.
+
+    Pi in `--mode json` emits an event stream, not one JSON object; parsing it here
+    (rather than json.loads on the whole stdout) is what lets a real Pi answer be read.
+    """
     try:
-        result = subprocess.run(argv, cwd=cwd, input=stdin, text=True, capture_output=True, timeout=180, check=True)
-    except (OSError, subprocess.SubprocessError) as exc:
+        return command(argv, cwd, stdin=stdin)
+    except AutoError as exc:
         raise PlannerError(f'command failed: {argv[0]}: {exc}') from exc
-    try:
-        return json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise PlannerError(f'{argv[0]} did not return JSON') from exc
 
 
 def select_next(db_path, campaign_id, *, workdir, model, node_ids,
-                call: Callable = _json_command):
+                call: Callable = _command):
     if not model or not node_ids:
         raise PlannerError('an explicit Pi model and Flywheel context nodes are required')
     store = Store(db_path)
@@ -61,8 +62,9 @@ def select_next(db_path, campaign_id, *, workdir, model, node_ids,
                   'run commands, edit files, claim a study is replicated, or use test data for selection. '
                   'Prefer a diagnostic when the evidence is insufficient. If no eligible pre-registered '
                   'experiment can be justified, choose stop and explain why.\n\n' + json.dumps(context, ensure_ascii=False))
-        response = call(['pi', '--model', model, '--no-session', '--tools', 'read,grep,find,ls', '-p',
-                         'Follow the supplied research context and return the requested JSON.'], cwd=workdir, stdin=prompt)
+        output = call(['pi', '--mode', 'json', '--model', model, '--no-session', '--tools', 'read,grep,find,ls', '-p',
+                       'Follow the supplied research context and return the requested JSON.'], cwd=workdir, stdin=prompt)
+        response = output['decision'] if isinstance(output, dict) and 'decision' in output else output
         if not isinstance(response, dict) or response.get('action') not in ('experiment', 'stop') or not response.get('reason'):
             raise PlannerError('Pi returned an invalid decision')
         if response['action'] == 'experiment':

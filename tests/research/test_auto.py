@@ -43,7 +43,7 @@ class AutoTests(unittest.TestCase):
                     self.assertIn('candidate_mean',stdin)
                     return {'action':'stop','reason':'done'}
                 return {'action':'experiment','hypothesis':'One change improves score','change':'VALUE','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root','patch':self.patch}
-            if argv[1]=='hosted:node:create': return {'node_id':'result-node' if '--message' in argv and argv[argv.index('--message')+1]=='Record Tasklets result' else 'protocol-node'}
+            if argv[1]=='hosted:node:create': return {'node_id':'result-node' if any(str(x).endswith('result.json') for x in argv) else 'protocol-node'}
             return {'node':{'content':'context'}}
         run_auto(self.db,'c',call=fake)
         s=Store(self.db)
@@ -98,7 +98,7 @@ class AutoTests(unittest.TestCase):
         pi=fake_bin/'pi'
         pi.write_text('#!'+sys.executable+'\nimport json,pathlib\np=pathlib.Path('+repr(str(counter))+')\ni=int(p.read_text()) if p.exists() else 0\np.write_text(str(i+1))\nd='+repr(proposal)+' if i==0 else {"action":"stop","reason":"done"}\nm={"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":json.dumps(d)}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.01}}}}\nprint(json.dumps(m))\n')
         pi.chmod(0o755)
-        fw=fake_bin/'flywheel'; fw.write_text('#!'+sys.executable+'\nimport json,sys\nprint(json.dumps({"node_id":"node-1"} if "hosted:node:create" in sys.argv else {"nodes":[]}))\n'); fw.chmod(0o755)
+        fw=fake_bin/'flywheel'; fw.write_text('#!'+sys.executable+'\nimport json,sys\na=sys.argv[1:]\nif "hosted:node:create" in a and "--message" in a and "--repository-id" not in a:\n    print(json.dumps({"error":{"code":"usage_error","message":"--message applies only to a commit to the repository named by --repository-id"}})); sys.exit(1)\nprint(json.dumps({"node_id":"node-1"} if "hosted:node:create" in a else {"nodes":[]}))\n'); fw.chmod(0o755)
         env=os.environ.copy(); env['PATH']=str(fake_bin)+os.pathsep+env['PATH']
         repo_root=Path(__file__).resolve().parents[2]
         subprocess.run([sys.executable,'-m','research.cli','--db',str(self.db),'auto','c'],cwd=repo_root,env=env,check=True,capture_output=True,text=True)
