@@ -242,10 +242,20 @@ def run_auto(db_path, campaign_id, *, call=command):
                   'Stop requires reason. Do not select on test data. Follow AGENTS.md. Do not repeat rejected work. '
                   'Use one change with an explicit mechanism. Source code is in the current repository.\n' +
                   json.dumps({'contract':dict(contract,splits={'train':contract['splits']['train'],'validation':contract['splits']['validation']}),'graph':graph,'nodes':nodes,'previous_results':prior,'steering':instructions},ensure_ascii=False))
-                model_output=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the requested JSON decision.'],cwd=str(src),stdin=prompt)
-                usage=model_output.get('usage') if isinstance(model_output,dict) and 'decision' in model_output else None
-                proposal=model_output['decision'] if isinstance(model_output,dict) and 'decision' in model_output else model_output
-                validate_proposal(proposal,parents)
+                # A malformed decision is as ordinary as a malformed patch: one real round came back
+                # without `hypothesis` and blocked the campaign. Give the model its own validation error
+                # back, bounded, instead of losing the round.
+                for _attempt in range(3):
+                    model_output=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the requested JSON decision.'],cwd=str(src),stdin=prompt)
+                    usage=model_output.get('usage') if isinstance(model_output,dict) and 'decision' in model_output else None
+                    proposal=model_output['decision'] if isinstance(model_output,dict) and 'decision' in model_output else model_output
+                    try:
+                        validate_proposal(proposal,parents)
+                        break
+                    except AutoError as exc:
+                        if _attempt == 2:
+                            raise
+                        prompt=prompt + chr(10)*2 + 'Your previous answer was rejected: ' + str(exc) + '. Return the corrected JSON object with every required field.' + chr(10)*2 + 'Previous answer:' + chr(10) + json.dumps(proposal)[:2000]
                 if proposal.get('base_round_id'):
                     matches=[x for x in prior if x['round_id']==proposal['base_round_id']]
                     if not matches: raise AutoError('base_round_id is not a published prior round')
