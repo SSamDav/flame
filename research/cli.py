@@ -11,6 +11,8 @@ from pathlib import Path
 from .contract import load_json, validate_contract, validate_job
 from .controller import recover_job, run_campaign
 from .store import Store
+from .planner import select_next, PlannerError
+from .auto import run_auto
 
 
 def main(argv=None):
@@ -24,9 +26,22 @@ def main(argv=None):
     p = sub.add_parser('status'); p.add_argument('campaign')
     p = sub.add_parser('events'); p.add_argument('campaign'); p.add_argument('--after', type=int, default=0)
     p = sub.add_parser('steer'); p.add_argument('campaign'); p.add_argument('message')
+    p = sub.add_parser('auto'); p.add_argument('campaign'); p.add_argument('--background', action='store_true')
+    p = sub.add_parser('next'); p.add_argument('campaign'); p.add_argument('--model', required=True); p.add_argument('--node', action='append', required=True); p.add_argument('--workdir', default='.')
     p = sub.add_parser('recover'); p.add_argument('job'); p.add_argument('--action', choices=['restart', 'resume'], required=True); p.add_argument('--confirm-no-process', action='store_true')
     args = ap.parse_args(argv)
     db_path = str(Path(args.db).resolve())
+    if args.cmd == 'auto':
+        if args.background:
+            log = Path(db_path).parent / (args.campaign + '.auto.log')
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open('ab') as out:
+                proc = subprocess.Popen([sys.executable, '-m', 'research.cli', '--db', db_path, 'auto', args.campaign], stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+            print(json.dumps({'pid': proc.pid, 'log': str(log)})); return
+        run_auto(db_path, args.campaign); return
+    if args.cmd == 'next':
+        print(json.dumps(select_next(db_path, args.campaign, workdir=args.workdir, model=args.model, node_ids=args.node), indent=2))
+        return
     if args.cmd == 'run':
         if args.background:
             log = Path(db_path).parent / (args.campaign + '.worker.log')
@@ -59,7 +74,19 @@ def main(argv=None):
             camp = store.db.execute('SELECT id,state,pause_requested,created FROM campaigns WHERE id=?', (args.campaign,)).fetchone()
             if not camp: raise ValueError('unknown campaign')
             jobs = [dict(r) for r in store.db.execute('SELECT id,state,step,attempt,pid,error FROM jobs WHERE campaign_id=? ORDER BY created', (args.campaign,))]
-            print(json.dumps({'campaign': dict(camp), 'jobs': jobs}, indent=2))
+            has_rounds = store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auto_rounds'").fetchone()
+            rounds = [dict(r) for r in store.db.execute('SELECT id,state,node_id,candidate_commit,job_id,result_node_id,result FROM auto_rounds WHERE campaign_id=? ORDER BY created', (args.campaign,))] if has_rounds else []
+            for round_ in rounds:
+                if round_['result']:
+                    round_['result'] = json.loads(round_['result']).get('summary')
+            usage=[]
+            for event in store.db.execute("SELECT detail FROM events WHERE campaign_id=? AND kind='auto_proposal' ORDER BY seq",(args.campaign,)):
+                usage.append(json.loads(event['detail']).get('usage'))
+            known=sum(x.get('cost_usd',0) for x in usage if isinstance(x,dict))
+            print(json.dumps({'campaign': dict(camp), 'jobs': jobs, 'rounds': rounds,
+                              'llm_cost_known_usd': known,
+                              'llm_calls_with_unknown_cost':sum(x is None for x in usage),
+                              'llm_cost_note':'Only completed and recorded calls are counted; interrupted or failed calls may be missing.'}, indent=2))
         elif args.cmd == 'events':
             rows = store.db.execute('SELECT * FROM events WHERE campaign_id=? AND seq>? ORDER BY seq', (args.campaign, args.after)).fetchall()
             for row in rows: print(json.dumps(dict(row)))
