@@ -158,3 +158,19 @@ which is **not** installed yet — a transformer baseline run will fail on impor
 - `--staging-digest` on `repo:commit` would make commits race-safe; not yet used by us.
 - Whether `repo:node:branch` (lineage) is the intended way to make competing explanations visible in
   `--under` / `subtree:list` traversal is unverified. If competing explanations matter, test that first.
+
+
+## Durable research controller prototype
+
+`research/` contains an experimental local controller; read `research/README.md` before using it.
+The controller is not an autonomous research loop. It does not publish to Flywheel, verify
+preregistration, enforce model constraints or GPU/LLM budgets, or automatically execute the
+Tasklets protocol. Keep following the scientific and graph rules above. Treat a submitted
+`protocol_node_id` as unverified, manually confirm the graph and protocol before running,
+and do not use a controller result as proof of replication.
+
+Use `uv run --no-project python -m research.cli --help` for the standard-library control plane,
+or `uv run research --help` after the project and its dependencies are installed. Persist the
+SQLite database and experiment artefacts outside disposable directories. On interrupted
+commands, reconcile process state and validate checkpoint integrity before explicit recovery;
+never automatically retry an ambiguous operation. Commands in experiment specs are unsandboxed.
