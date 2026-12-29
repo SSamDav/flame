@@ -90,6 +90,10 @@ def validate_auto(c):
         raise AutoError('allowed_paths must contain relative paths')
     if any(x.split('/')[0] in ('research','tools','tasklets','.git') for x in a['allowed_paths']):
         raise AutoError('allowed_paths cannot include the evaluator, controller, task data or git metadata')
+    # The published result has to carry a status. Without one it is evidence with no standing,
+    # which is how the first four rounds landed: `tag_history` empty on every result node.
+    if a.get('result_tag_id') is not None and (not isinstance(a['result_tag_id'], str) or not a['result_tag_id'].strip()):
+        raise AutoError('result_tag_id must be a nonempty tag id when set')
     if not isinstance(a['runner_argv'], list) or not all(isinstance(s, str) for s in a['runner_argv']):
         raise AutoError('runner_argv must be a nonempty string array')
     if not isinstance(a['seeds'], list) or len(set(a['seeds'])) != len(a['seeds']):
@@ -380,7 +384,8 @@ def run_auto(db_path, campaign_id, *, call=command):
                 result=json.loads(row['result']); values={'title':'Tasklets experiment result: '+p['hypothesis'], 'content':json.dumps({'round_id':rid,'protocol_node_id':row['node_id'],'result':result,'rejection_criterion':p['rejection_criterion']},indent=2)}
                 vf=run_dir/'result.json'; _write_json(vf,values)
                 key=str(uuid.uuid5(uuid.UUID(rid),'result'))
-                node=call(['flywheel','hosted:node:create','--parent',row['node_id'],'--values-file',str(vf),'--idempotency-key',key,'--format','json'],cwd=str(src))
+                tag=['--tag-id',a['result_tag_id']] if a.get('result_tag_id') else []
+                node=call(['flywheel','hosted:node:create','--parent',row['node_id'],'--values-file',str(vf),'--idempotency-key',key,*tag,'--format','json'],cwd=str(src))
                 node_id=_get_id(node); call(['flywheel','hosted:node:get',node_id,'--format','json'],cwd=str(src))
                 def done():
                     store.db.execute("UPDATE auto_rounds SET state='published',result_node_id=? WHERE id=?",(node_id,rid))

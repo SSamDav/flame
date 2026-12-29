@@ -27,13 +27,13 @@ class AutoTests(unittest.TestCase):
         subprocess.run(['git','checkout','--','model.py'],cwd=self.repo,check=True)
         runner=self.root/'runner.py'
         runner.write_text('''import json,sys\na=json.load(open(sys.argv[1]))\nscores={arm:{task:{str(seed):0.7 if arm=="candidate" else 0.6 for seed in a["seeds"]} for task in a["tasks"]} for arm in ("candidate","control")}\njson.dump({"split":a["splits"]["validation"],"candidate_commit":a["candidate_commit"],"control_commit":a["control_commit"],"num_layers":2,"parameter_count":100,"control_num_layers":2,"control_parameter_count":100,"scores":scores},open(sys.argv[2],"w"))\n''')
-        self.contract={'num_layers':2,'tasks':list(TASKS),'splits':{'train':'train','validation':'validation','test':'test'},'baseline_commit':self.base,'evaluation_protocol':'v1','objective':'mean_primary_accuracy','max_experiments':2,'autonomous':{'model':'fake/model','root_node_id':'root','positive_control_node_id':'control-node','positive_control_verified':True,'dataset_splits_verified':True,'source_repo':str(self.repo),'workspace':str(self.root/'work'),'runner_argv':[sys.executable,str(runner)],'baseline_commit':self.base,'config_path':'configs/model.json','allowed_paths':['model.py'],'seeds':[42],'max_parameters':1000,'max_param_delta':100}}
+        self.contract={'num_layers':2,'tasks':list(TASKS),'splits':{'train':'train','validation':'validation','test':'test'},'baseline_commit':self.base,'evaluation_protocol':'v1','objective':'mean_primary_accuracy','max_experiments':2,'autonomous':{'model':'fake/model','root_node_id':'root','positive_control_node_id':'control-node','positive_control_verified':True,'dataset_splits_verified':True,'source_repo':str(self.repo),'workspace':str(self.root/'work'),'runner_argv':[sys.executable,str(runner)],'baseline_commit':self.base,'config_path':'configs/model.json','allowed_paths':['model.py'],'seeds':[42],'max_parameters':1000,'max_param_delta':100,'result_tag_id':'tag-needs-replication'}}
         self.db=self.root/'state.sqlite'; s=Store(self.db)
         s.db.execute('INSERT INTO campaigns(id,contract,state,created) VALUES(?,?,?,?)',('c',json.dumps(self.contract),'idle',0))
         s.db.execute('INSERT INTO instructions(campaign_id,text,created) VALUES(?,?,?)',('c','Prioritise sorting',0)); s.close()
     def tearDown(self): self.tmp.cleanup()
     def test_end_to_end_and_stops(self):
-        seen=[]; agent_calls=0
+        seen=[]; agent_calls=0; creates=[]
         def fake(argv, *, cwd, stdin=None):
             nonlocal agent_calls
             seen.append(argv[:2])
@@ -45,7 +45,9 @@ class AutoTests(unittest.TestCase):
                     self.assertIn('candidate_mean',stdin)
                     return {'action':'stop','reason':'done'}
                 return {'action':'experiment','hypothesis':'One change improves score','change':'VALUE','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root'}
-            if argv[1]=='hosted:node:create': return {'node_id':'result-node' if any(str(x).endswith('result.json') for x in argv) else 'protocol-node'}
+            if argv[1]=='hosted:node:create':
+                creates.append(list(argv))
+                return {'node_id':'result-node' if any(str(x).endswith('result.json') for x in argv) else 'protocol-node'}
             return {'node':{'content':'context'}}
         run_auto(self.db,'c',call=fake)
         s=Store(self.db)
@@ -55,6 +57,14 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(rows[0]['result_node_id'],'result-node')
         self.assertAlmostEqual(json.loads(rows[0]['result'])['summary']['delta'],0.1)
         self.assertEqual(s.db.execute('SELECT state FROM campaigns WHERE id="c"').fetchone()[0],'stopped'); s.close()
+        # The published result carries a status; the preregistration does not. A round that lands
+        # untagged is evidence with no standing in the graph.
+        results=[x for x in creates if any(str(y).endswith('result.json') for y in x)]
+        prereg=[x for x in creates if any(str(y).endswith('protocol.json') for y in x)]
+        self.assertEqual(len(results),1); self.assertEqual(len(prereg),1)
+        self.assertIn('--tag-id',results[0])
+        self.assertEqual(results[0][results[0].index('--tag-id')+1],'tag-needs-replication')
+        self.assertNotIn('--tag-id',prereg[0])
     def test_graph_write_reuses_idempotency_key_after_uncertain_failure(self):
         keys=[]; calls=0
         def fake(argv, *, cwd, stdin=None):
