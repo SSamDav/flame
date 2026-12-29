@@ -174,7 +174,7 @@ def run_auto(db_path, campaign_id, *, call=command):
                     store.db.execute("UPDATE campaigns SET state='target_reached' WHERE id=?",(campaign_id,)); return
                 if count >= contract['max_experiments']:
                     store.db.execute("UPDATE campaigns SET state='budget_exhausted' WHERE id=?",(campaign_id,)); return
-                graph=call(['flywheel','graph:get','--format','json','--out','-'],cwd=str(src))
+                graph=call(['flywheel','graph:get','--format','json','--out','-','--projection','card'],cwd=str(src))
                 prior=[{'round_id':r['id'],'candidate_commit':r['candidate_commit'],'candidate_dir':str(workspace/campaign_id/r['id']/'candidate'),'result_node_id':r['result_node_id'],'result':json.loads(r['result'])} for r in store.db.execute("SELECT * FROM auto_rounds WHERE campaign_id=? AND state='published' ORDER BY created",(campaign_id,))]
                 parents=[a['root_node_id'],a['positive_control_node_id']] + list(a.get('context_node_ids',[])) + [r['result_node_id'] for r in prior]
                 parents=list(dict.fromkeys(parents))

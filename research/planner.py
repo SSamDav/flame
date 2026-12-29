@@ -49,7 +49,12 @@ def select_next(db_path, campaign_id, *, workdir, model, node_ids,
             raise PlannerError('finish or reconcile existing work before selecting another experiment')
         steering = [dict(row) for row in store.db.execute('SELECT id,text,created FROM instructions WHERE campaign_id=? ORDER BY id', (campaign_id,))]
         events = [dict(row) for row in store.db.execute('SELECT seq,job_id,kind,detail FROM events WHERE campaign_id=? ORDER BY seq DESC LIMIT 50', (campaign_id,))]
-        graph = call(['flywheel', 'graph:get', '--format', 'json', '--out', '-'], cwd=workdir)
+# `card` is deliberate: the graph listing only has to IDENTIFY candidate nodes, and the
+# full content of the ones that matter arrives from hosted:node:get below. The default
+# projection (topology) carries 39 fields per node, ~31k tokens for 63 nodes, on every
+# planning call; card carries the 8 the decision uses, ~11k.
+        graph = call(['flywheel', 'graph:get', '--format', 'json', '--out', '-',
+                      '--projection', 'card'], cwd=workdir)
         nodes = []
         for node in node_ids:
             nodes.append({'requested_id': node, 'data': call(['flywheel', 'hosted:node:get', node, '--format', 'json'], cwd=workdir)})
