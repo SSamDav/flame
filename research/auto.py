@@ -284,6 +284,9 @@ def run_auto(db_path, campaign_id, *, call=command):
                 subprocess.run(['git','checkout','--detach',base_commit],cwd=code,check=True,capture_output=True)
                 patch=run_dir/'candidate.patch'; patch.write_text(p['patch'])
                 NL = chr(10)
+                    # `code` is the checkout the patch must apply to, and it is at the base round, not at
+                    # baseline. Running the model in `src` let it read the baseline file and write a diff
+                    # against the base-round file, which only works when the base is the baseline itself.
                 def repair(error, current):
                     # The model invents context lines: it was writing hunks from memory, not from the
                     # file. Hand it the real text of the files its own patch names, so the next attempt
@@ -302,7 +305,7 @@ def run_auto(db_path, campaign_id, *, call=command):
                             'in this repository, and make each hunk header count match its body exactly.' + NL + NL
                             + 'Error:' + NL + error + NL + NL + 'Patch:' + NL + current
                             + NL + NL + 'Current contents of the files it touches:' + NL + (NL + NL).join(bodies))
-                    out=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the corrected JSON.'],cwd=str(src),stdin=prompt)
+                    out=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the corrected JSON.'],cwd=str(code),stdin=prompt)
                     decision=out['decision'] if isinstance(out,dict) and 'decision' in out else out
                     if isinstance(decision,dict) and isinstance(decision.get('patch'),str) and decision['patch'].strip():
                         p['patch']=decision['patch']
