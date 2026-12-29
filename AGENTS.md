@@ -108,12 +108,13 @@ There is also `hosted:edge:add <graph_node_id> <source> <target>`, a semantic ed
 - Put open questions the owner must answer in a decision node tagged `open`, linked to the hypotheses it blocks.
 - Do not commit unrelated changes with research changes. Commit code and configs separately from graph edits, with a message that names the node ids involved.
 
-## Durable research controller prototype
+## Tasklets research controller
 
-`research/` contains an experimental local controller; read `research/README.md` before using it.
-It does not publish to Flywheel, verify preregistration, enforce model constraints or GPU/LLM
-budgets, or automatically execute the Tasklets protocol. Follow the scientific and graph rules
-above. Verify the protocol node manually before running and do not treat screening as replication.
-Use `uv run --no-project python -m research.cli --help` for the standard-library control plane.
-Persist the database and artefacts; reconcile interrupted processes and validate checkpoints
-before recovery. Experiment commands are unsandboxed.
+`research/` contains an experimental sequential research loop. Read `research/README.md` and the
+campaign contract before use. The loop is tested with simulated Pi, Flywheel and training
+processes only. It is not yet validated on a real GPU, against live Flywheel, or on real interrupted
+training. Verify positive control, independent data splits and sorting cache parity before use;
+all graph and scientific rules above still apply. The experiment runner is trusted code, not a
+sandbox. Never let a screen result promote a claim to `supported`. Dollar and GPU-hour budget
+limits are not enforced. Persist the database, checkpoints and candidate bundles; reconcile any
+ambiguous process or checkout before resuming.

@@ -23,7 +23,7 @@ def pid_alive(pid):
         return True
 
 
-def run_campaign(db_path, campaign_id):
+def run_campaign(db_path, campaign_id, *, only_job=None, clear_pause=True):
     store = Store(db_path)
     lock_path = Path(str(store.path) + '.' + campaign_id + '.lock')
     lock = open(lock_path, 'a+')
@@ -44,14 +44,17 @@ def run_campaign(db_path, campaign_id):
                                      error=f"Previous worker disappeared; prior state={row['state']}, pid={row['pid']}. Reconcile before resuming.", pid=row['pid'])
             store.db.execute("UPDATE campaigns SET state='recovery_required' WHERE id=?", (campaign_id,))
             return
-        store.db.execute("UPDATE campaigns SET state='running', pause_requested=0 WHERE id=?", (campaign_id,))
+        if clear_pause:
+            store.db.execute("UPDATE campaigns SET state='running', pause_requested=0 WHERE id=?", (campaign_id,))
+        else:
+            store.db.execute("UPDATE campaigns SET state='running' WHERE id=?", (campaign_id,))
         while True:
             camp = store.db.execute('SELECT * FROM campaigns WHERE id=?', (campaign_id,)).fetchone()
             if camp['pause_requested']:
                 store.db.execute("UPDATE campaigns SET state='paused' WHERE id=?", (campaign_id,))
                 store.event(campaign_id, None, 'paused', {})
                 return
-            job = store.db.execute("SELECT * FROM jobs WHERE campaign_id=? AND state='queued' ORDER BY created LIMIT 1", (campaign_id,)).fetchone()
+            job = store.db.execute("SELECT * FROM jobs WHERE campaign_id=? AND state='queued' AND (? IS NULL OR id=?) ORDER BY created LIMIT 1", (campaign_id, only_job, only_job)).fetchone()
             if not job:
                 store.db.execute("UPDATE campaigns SET state='idle' WHERE id=?", (campaign_id,))
                 return

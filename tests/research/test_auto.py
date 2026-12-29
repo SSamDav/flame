@@ -1,0 +1,113 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from research.auto import run_auto, validate_result, AutoError
+from research.contract import TASKS
+from research.store import Store
+
+
+class AutoTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(); self.root=Path(self.tmp.name)
+        self.repo=self.root/'repo'; self.repo.mkdir()
+        subprocess.run(['git','init','-q',str(self.repo)],check=True)
+        subprocess.run(['git','config','user.name','Test'],cwd=self.repo,check=True)
+        subprocess.run(['git','config','user.email','test@example.invalid'],cwd=self.repo,check=True)
+        (self.repo/'configs').mkdir(); (self.repo/'configs'/'model.json').write_text('{"num_hidden_layers":2}\n')
+        (self.repo/'model.py').write_text('VALUE = 1\n')
+        subprocess.run(['git','add','.'],cwd=self.repo,check=True)
+        subprocess.run(['git','commit','-qm','base'],cwd=self.repo,check=True)
+        self.base=subprocess.check_output(['git','rev-parse','HEAD'],cwd=self.repo,text=True).strip()
+        (self.repo/'model.py').write_text('VALUE = 2\n')
+        self.patch=subprocess.check_output(['git','diff'],cwd=self.repo,text=True)
+        subprocess.run(['git','checkout','--','model.py'],cwd=self.repo,check=True)
+        runner=self.root/'runner.py'
+        runner.write_text('''import json,sys\na=json.load(open(sys.argv[1]))\nscores={arm:{task:{str(seed):0.7 if arm=="candidate" else 0.6 for seed in a["seeds"]} for task in a["tasks"]} for arm in ("candidate","control")}\njson.dump({"split":a["splits"]["validation"],"candidate_commit":a["candidate_commit"],"control_commit":a["control_commit"],"num_layers":2,"parameter_count":100,"control_num_layers":2,"control_parameter_count":100,"scores":scores},open(sys.argv[2],"w"))\n''')
+        self.contract={'num_layers':2,'tasks':list(TASKS),'splits':{'train':'train','validation':'validation','test':'test'},'baseline_commit':self.base,'evaluation_protocol':'v1','objective':'mean_primary_accuracy','max_experiments':2,'autonomous':{'model':'fake/model','root_node_id':'root','positive_control_node_id':'control-node','positive_control_verified':True,'dataset_splits_verified':True,'source_repo':str(self.repo),'workspace':str(self.root/'work'),'runner_argv':[sys.executable,str(runner)],'baseline_commit':self.base,'config_path':'configs/model.json','allowed_paths':['model.py'],'seeds':[42],'max_parameters':1000,'max_param_delta':100}}
+        self.db=self.root/'state.sqlite'; s=Store(self.db)
+        s.db.execute('INSERT INTO campaigns(id,contract,state,created) VALUES(?,?,?,?)',('c',json.dumps(self.contract),'idle',0))
+        s.db.execute('INSERT INTO instructions(campaign_id,text,created) VALUES(?,?,?)',('c','Prioritise sorting',0)); s.close()
+    def tearDown(self): self.tmp.cleanup()
+    def test_end_to_end_and_stops(self):
+        seen=[]; agent_calls=0
+        def fake(argv, *, cwd, stdin=None):
+            nonlocal agent_calls
+            seen.append(argv[:2])
+            if argv[0]=='pi':
+                agent_calls+=1; self.assertIn('Prioritise sorting',stdin)
+                if agent_calls==2:
+                    self.assertIn('candidate_mean',stdin)
+                    return {'action':'stop','reason':'done'}
+                return {'action':'experiment','hypothesis':'One change improves score','change':'VALUE','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root','patch':self.patch}
+            if argv[1]=='hosted:node:create': return {'node_id':'result-node' if '--message' in argv and argv[argv.index('--message')+1]=='Record Tasklets result' else 'protocol-node'}
+            return {'node':{'content':'context'}}
+        run_auto(self.db,'c',call=fake)
+        s=Store(self.db)
+        rows=s.db.execute('SELECT * FROM auto_rounds ORDER BY created').fetchall()
+        self.assertEqual([x['state'] for x in rows],['published','stopped'])
+        self.assertEqual(rows[0]['node_id'],'protocol-node')
+        self.assertEqual(rows[0]['result_node_id'],'result-node')
+        self.assertAlmostEqual(json.loads(rows[0]['result'])['summary']['delta'],0.1)
+        self.assertEqual(s.db.execute('SELECT state FROM campaigns WHERE id="c"').fetchone()[0],'stopped'); s.close()
+    def test_graph_write_reuses_idempotency_key_after_uncertain_failure(self):
+        keys=[]; calls=0
+        def fake(argv, *, cwd, stdin=None):
+            nonlocal calls
+            if argv[0]=='pi':
+                calls+=1
+                if calls>1: return {'action':'stop','reason':'done'}
+                return {'action':'experiment','hypothesis':'One change','change':'VALUE','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root','patch':self.patch}
+            if argv[1]=='hosted:node:create':
+                key=argv[argv.index('--idempotency-key')+1]; keys.append(key)
+                if len(keys)==1: raise AutoError('uncertain response after commit')
+                return {'node_id':'n'}
+            return {}
+        with self.assertRaises(AutoError): run_auto(self.db,'c',call=fake)
+        run_auto(self.db,'c',call=fake)
+        self.assertEqual(keys[0],keys[1])
+
+    def test_followup_builds_on_published_candidate(self):
+        self.contract['max_experiments']=3
+        s=Store(self.db); s.db.execute('UPDATE campaigns SET contract=? WHERE id="c"',(json.dumps(self.contract),)); s.close()
+        count=0
+        def fake(argv, *, cwd, stdin=None):
+            nonlocal count
+            if argv[0]=='pi':
+                count+=1
+                if count==1:
+                    return {'action':'experiment','hypothesis':'first','change':'v1','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root','patch':self.patch}
+                if count==2:
+                    context=json.loads(stdin.split('\n',1)[1]); previous=context['previous_results'][0]
+                    return {'action':'experiment','hypothesis':'second','change':'v2','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':previous['result_node_id'],'base_round_id':previous['round_id'],'patch':'diff --git a/model.py b/model.py\n--- a/model.py\n+++ b/model.py\n@@ -1 +1 @@\n-VALUE = 2\n+VALUE = 3\n'}
+                return {'action':'stop','reason':'done'}
+            if argv[1]=='hosted:node:create': return {'node_id':'node-'+str(count)}
+            return {}
+        run_auto(self.db,'c',call=fake)
+        s=Store(self.db); rows=s.db.execute("SELECT * FROM auto_rounds WHERE state='published' ORDER BY created").fetchall()
+        self.assertEqual(len(rows),2)
+        result=Path(self.contract['autonomous']['workspace'])/'c'/rows[1]['id']/'candidate'/'model.py'
+        self.assertEqual(result.read_text(),'VALUE = 3\n'); s.close()
+
+    def test_cli_with_fake_pi_and_flywheel_executables(self):
+        fake_bin=self.root/'bin'; fake_bin.mkdir(); counter=self.root/'counter'
+        proposal={'action':'experiment','hypothesis':'One change','change':'VALUE','success_criterion':'higher','rejection_criterion':'lower','parent_node_id':'root','patch':self.patch}
+        pi=fake_bin/'pi'
+        pi.write_text('#!'+sys.executable+'\nimport json,pathlib\np=pathlib.Path('+repr(str(counter))+')\ni=int(p.read_text()) if p.exists() else 0\np.write_text(str(i+1))\nd='+repr(proposal)+' if i==0 else {"action":"stop","reason":"done"}\nm={"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":json.dumps(d)}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.01}}}}\nprint(json.dumps(m))\n')
+        pi.chmod(0o755)
+        fw=fake_bin/'flywheel'; fw.write_text('#!'+sys.executable+'\nimport json,sys\nprint(json.dumps({"node_id":"node-1"} if "hosted:node:create" in sys.argv else {"nodes":[]}))\n'); fw.chmod(0o755)
+        env=os.environ.copy(); env['PATH']=str(fake_bin)+os.pathsep+env['PATH']
+        repo_root=Path(__file__).resolve().parents[2]
+        subprocess.run([sys.executable,'-m','research.cli','--db',str(self.db),'auto','c'],cwd=repo_root,env=env,check=True,capture_output=True,text=True)
+        s=Store(self.db)
+        event=s.db.execute("SELECT detail FROM events WHERE kind='auto_proposal' ORDER BY seq LIMIT 1").fetchone()
+        self.assertAlmostEqual(json.loads(event[0])['usage']['cost_usd'],0.01)
+        self.assertEqual(s.db.execute("SELECT state FROM campaigns WHERE id='c'").fetchone()[0],'stopped'); s.close()
+
+    def test_wrong_split_is_rejected(self):
+        with self.assertRaises(AutoError): validate_result({'split':'test'},self.contract,self.contract['autonomous'],'x')
+
+if __name__=='__main__': unittest.main()

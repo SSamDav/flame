@@ -1,0 +1,47 @@
+{
+  "num_layers": 2,
+  "tasks": ["counting", "multi-recall", "modular-addition", "sorting"],
+  "splits": {"train": "train", "validation": "validation", "test": "test"},
+  "baseline_commit": "REPLACE_WITH_EXACT_COMMIT_SHA",
+  "evaluation_protocol": "tier0-fixed-lr-v1",
+  "objective": "mean_primary_accuracy",
+  "max_experiments": 3,
+  "autonomous": {
+    "model": "REPLACE_WITH_PI_PROVIDER_AND_MODEL",
+    "root_node_id": "e45f138a-b8de-4613-a2e0-feb814326a5f",
+    "context_node_ids": [],
+    "positive_control_node_id": "REPLACE_WITH_VERIFIED_FLYWHEEL_NODE",
+    "positive_control_verified": false,
+    "dataset_splits_verified": false,
+    "source_repo": "/absolute/path/to/clean/flame-checkout",
+    "workspace": "/absolute/persistent/path/to/research-runs",
+    "baseline_commit": "REPLACE_WITH_EXACT_COMMIT_SHA",
+    "config_path": "configs/hybrid2l_al_mlp0_nope_1M.json",
+    "allowed_paths": ["custom_models/hybrid", "configs"],
+    "seeds": [42],
+    "max_parameters": 150000,
+    "max_param_delta": 1000,
+    "runner_argv": ["/absolute/path/to/venv/bin/python", "-m", "research.tasklets_runner"],
+    "runner_settings": {
+      "python": "/absolute/path/to/venv/bin/python",
+      "tokenizer": "zaydzuhri/tasklets_tokenizer_256",
+      "datasets": {
+        "counting": "REPLACE_WITH_DATASET_ID",
+        "multi-recall": "REPLACE_WITH_DATASET_ID",
+        "modular-addition": "REPLACE_WITH_DATASET_ID",
+        "sorting": "REPLACE_WITH_DATASET_ID"
+      },
+      "sorting_cache_verified": false,
+      "dtype": "bfloat16",
+      "training_args": [
+        "--optimizer.name", "AdamW", "--optimizer.eps", "1e-15", "--optimizer.lr", "1e-2",
+        "--lr_scheduler.warmup_steps", "1250", "--lr_scheduler.lr_min", "0.1", "--lr_scheduler.decay_type", "cosine",
+        "--training.batch_size", "128", "--training.seq_len", "1024", "--training.context_len", "1024",
+        "--training.gradient_accumulation_steps", "1", "--training.steps", "12500",
+        "--training.max_norm", "1.0", "--training.skip_nan_inf", "--training.validation_interval", "100",
+        "--training.num_workers", "4", "--training.prefetch_factor", "2", "--training.compile",
+        "--checkpoint.interval", "2000", "--checkpoint.keep_latest_k", "2", "--metrics.log_freq", "5"
+      ]
+    }
+  }
+}
