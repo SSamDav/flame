@@ -2,7 +2,7 @@ import os
 import csv
 import argparse
 import random
-from typing import List, Dict, Tuple, Callable
+from typing import List, Dict, Optional, Tuple, Callable
 from tqdm import tqdm
 
 def make_int_seq(length: int, vocab: List[int]) -> List[int]:
@@ -99,13 +99,36 @@ def write_split(
     num_samples: int,
     sample_fn: Callable[[], Dict],
     desc: str,
+    seen: Optional[set] = None,
 ) -> None:
+    """Write num_samples rows to path.
+
+    When `seen` is given, a row whose serialized form is already in it is skipped and
+    new rows are added, so one set shared across calls makes the splits disjoint by
+    construction. Nothing else does: a shared seed is not a guarantee of disjointness
+    and neither is a file name, which is why the check lives here and not in a comment.
+    """
+    written = 0
+    draws = 0
+    max_draws = max(num_samples * 1000, 1000)
     with open(path, "w", newline="") as f:
         writer = None
         expected_keys = None
-        for idx in tqdm(range(num_samples), desc=desc, unit="sample"):
+        progress = tqdm(total=num_samples, desc=desc, unit="sample")
+        while written < num_samples:
+            draws += 1
+            if draws > max_draws:
+                raise ValueError(
+                    f"{path}: only {written}/{num_samples} distinct samples after "
+                    f"{max_draws} draws; this generator cannot fill the split"
+                )
             sample = sample_fn()
             serialized_sample = serialize_sample(sample)
+            row_key = tuple(serialized_sample.items())
+            if seen is not None:
+                if row_key in seen:
+                    continue
+                seen.add(row_key)
             sample_keys = list(serialized_sample.keys())
 
             if writer is None:
@@ -118,7 +141,10 @@ def write_split(
                 )
 
             writer.writerow(serialized_sample)
+            written += 1
+            progress.update(1)
 
+        progress.close()
         if writer is None:
             writer = csv.DictWriter(f, fieldnames=["x", "y"])
             writer.writeheader()
@@ -130,12 +156,25 @@ def write_dataset_streaming(
     train_sample_fn: Callable[[], Dict],
     num_test: int,
     test_sample_fn: Callable[[], Dict],
+    num_validation: int = 0,
 ) -> Tuple[str, str]:
     os.makedirs(output_dir, exist_ok=True)
     train_path = f"{output_dir}/train.csv"
     test_path = f"{output_dir}/test.csv"
-    write_split(train_path, num_train, train_sample_fn, desc="Generating train")
-    write_split(test_path, num_test, test_sample_fn, desc="Generating test")
+    validation_path = f"{output_dir}/validation.csv"
+    # The shared set is the disjointness guarantee. Without a validation split there is
+    # nothing to keep apart, so the previous behaviour is left untouched.
+    seen = set() if num_validation > 0 else None
+    write_split(train_path, num_train, train_sample_fn, desc="Generating train", seen=seen)
+    write_split(test_path, num_test, test_sample_fn, desc="Generating test", seen=seen)
+    if num_validation > 0:
+        # Validation is drawn LAST on purpose. The published zaydzuhri/<task> datasets
+        # were generated as train then test from one stream, so drawing it earlier would
+        # shift test and silently make every existing result incomparable. Drawn here it
+        # continues the same stream, which keeps train and test byte-identical to the
+        # published rows while giving a validation split from the same distribution.
+        # It mirrors train's generator: validation is what selection reads.
+        write_split(validation_path, num_validation, train_sample_fn, desc="Generating validation", seen=seen)
     return train_path, test_path
 
 # === Recall tasks ===
@@ -766,6 +805,8 @@ def build_arg_parser():
                         help="Directory to put train.txt and test.txt. If not set, uses ./data/{task}/")
     parser.add_argument("--num-train", type=int, default=1000)
     parser.add_argument("--num-test", type=int, default=200)
+    parser.add_argument("--num-validation", type=int, default=0,
+                        help="Also write validation.csv, disjoint from train and test.")
     parser.add_argument("--seq-len", type=int, default=6,
                         help="Base sequence length for most tasks.")
     parser.add_argument("--vocab-size", type=int, default=10,
@@ -899,6 +940,7 @@ def main():
         train_sample_fn=train_sample_fn,
         num_test=args.num_test,
         test_sample_fn=test_sample_fn,
+        num_validation=args.num_validation,
     )
 
     if args.upload_to_hf:

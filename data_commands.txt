@@ -29,3 +29,15 @@ python generate_data.py --task anbncn_language --num-train 100000 --num-test 300
 python generate_data.py --task modular_addition --modulus 10 --num-train 100000 --num-test 3000 --seq-len 128 --vocab-size 256 --seed 79 --upload-to-hf --hf-repo-id zaydzuhri/modular-addition
 
 python generate_data.py --task permutation_composition --num-train 100000 --num-test 3000 --seq-len 128 --vocab-size 256 --seed 79 --upload-to-hf --hf-repo-id zaydzuhri/permutation-composition
+# Tier-0 local splits with a validation set (2026-12-29).
+#
+# The published zaydzuhri/<task> datasets have only train and test, but the research loop
+# selects on validation. These regenerate all three splits locally with the same seed and
+# parameters as the published commands above, plus 3000 validation rows drawn last on the
+# same stream -- which is what keeps train and test identical to the published rows.
+# Write them to data/tier0/<task>/ (data/ is gitignored) and check them with:
+#     python tools/verify_splits.py data/tier0/counting --against-hub zaydzuhri/counting
+python generate_data.py --task counting --max-count 50 --num-queries 4 --num-train 100000 --num-test 3000 --num-validation 3000 --seq-len 128 --vocab-size 256 --seed 79 --output-dir data/tier0/counting
+python generate_data.py --task multi_recall --num-queries 32 --num-train 100000 --num-test 3000 --num-validation 3000 --seq-len 128 --vocab-size 256 --seed 79 --output-dir data/tier0/multi_recall
+python generate_data.py --task modular_addition --modulus 10 --num-train 100000 --num-test 3000 --num-validation 3000 --seq-len 128 --vocab-size 256 --seed 79 --output-dir data/tier0/modular_addition
+python generate_data.py --task sorting --num-unique-toks 10 --num-train 100000 --num-test 3000 --num-validation 3000 --seq-len 128 --vocab-size 256 --seed 79 --output-dir data/tier0/sorting
