@@ -117,7 +117,7 @@ def validate_auto(c):
     return a
 
 
-def validate_proposal(p, parent_ids):
+def validate_proposal(p, parent_ids, prior=None):
     if not isinstance(p, dict) or p.get('action') not in ('experiment','stop'):
         raise AutoError('Pi decision must be an experiment or stop')
     if p['action'] == 'stop':
@@ -127,6 +127,11 @@ def validate_proposal(p, parent_ids):
         if not isinstance(p.get(k), str) or not p[k].strip(): raise AutoError(f'missing {k}')
     if p['parent_node_id'] not in parent_ids:
         raise AutoError('parent hypothesis was not read')
+    if prior is not None and p.get('base_round_id'):
+        matches=[x for x in prior if x['round_id']==p['base_round_id']]
+        if not matches: raise AutoError('base_round_id is not a published prior round')
+        if p['parent_node_id'] != matches[0]['result_node_id']:
+            raise AutoError('base round must be the Flywheel parent: when base_round_id is set, parent_node_id must be that round result_node_id')
 
 
 def validate_result(result, contract, a, candidate, control_commit=None):
@@ -249,7 +254,7 @@ def run_auto(db_path, campaign_id, *, call=command):
                 instructions=[r['text'] for r in store.db.execute('SELECT text FROM instructions WHERE campaign_id=? ORDER BY id',(campaign_id,))]
                 prompt=('Choose one falsifiable general two-layer Tasklets experiment. Return ONLY JSON: '
                   'action experiment or stop; experiment requires hypothesis, change, success_criterion, rejection_criterion, '
-                  'parent_node_id from supplied nodes, and optional base_round_id referring to a published prior round. '
+                  'parent_node_id from supplied nodes, and optional base_round_id referring to a published prior round; if you set base_round_id then parent_node_id must be that round result_node_id, because the base round is the parent. '
                   'Do not send file contents or a diff: once the base is known you will be handed the files of that base round and asked for their new contents. '
                   'Stop requires reason. Do not select on test data. Follow AGENTS.md. Do not repeat rejected work. '
                   'Use one change with an explicit mechanism. Source code is in the current repository.\n' +
@@ -262,17 +267,15 @@ def run_auto(db_path, campaign_id, *, call=command):
                     usage=model_output.get('usage') if isinstance(model_output,dict) and 'decision' in model_output else None
                     proposal=model_output['decision'] if isinstance(model_output,dict) and 'decision' in model_output else model_output
                     try:
-                        validate_proposal(proposal,parents)
+                        validate_proposal(proposal,parents,prior)
                         break
                     except AutoError as exc:
                         if _attempt == 2:
                             raise
                         prompt=prompt + chr(10)*2 + 'Your previous answer was rejected: ' + str(exc) + '. Return the corrected JSON object with every required field.' + chr(10)*2 + 'Previous answer:' + chr(10) + json.dumps(proposal)[:2000]
-                if proposal.get('base_round_id'):
-                    matches=[x for x in prior if x['round_id']==proposal['base_round_id']]
-                    if not matches: raise AutoError('base_round_id is not a published prior round')
-                    if proposal['parent_node_id'] != matches[0]['result_node_id']:
-                        raise AutoError('base round must be the Flywheel parent')
+                # The base_round_id/parent consistency check lives in validate_proposal, so a
+                # mismatch is handed back to the model as a retry instead of blocking the
+                # campaign: one real round 3 did exactly that and lost the run.
                 rid=str(uuid.uuid4()); now=time.time()
                 def save():
                     state='stopped' if proposal['action']=='stop' else 'planned'

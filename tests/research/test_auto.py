@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from research.auto import run_auto, validate_result, AutoError
+from research.auto import run_auto, validate_result, validate_proposal, AutoError
 from research.contract import TASKS
 from research.store import Store
 
@@ -150,5 +150,38 @@ print(json.dumps({'type':'message_end','message':{'role':'assistant','content':[
         self.assertEqual(_decision('Here it is:' + n + bare + n + 'Hope that helps.')['action'], 'stop')
         with self.assertRaises(Exception):
             _decision('I cannot help with that.')
+
+
+
+class BaseRoundTests(unittest.TestCase):
+    """A base_round_id and a parent_node_id that disagree must be retried, not fatal.
+
+    Round 3 of a real campaign died on this: the guard required parent_node_id to be the
+    base round result node, the prompt never said so, and the check sat outside the retry
+    loop, so the whole campaign blocked instead of the model getting its own error back.
+    """
+    PRIOR = [{'round_id': 'r1', 'result_node_id': 'node-1'}]
+
+    def _p(self, **kw):
+        base = {'action': 'experiment', 'hypothesis': 'h', 'change': 'c',
+                'success_criterion': 's', 'rejection_criterion': 'r',
+                'parent_node_id': 'node-1'}
+        base.update(kw)
+        return base
+
+    def test_consistent_base_round_is_accepted(self):
+        validate_proposal(self._p(base_round_id='r1'), ['node-1'], self.PRIOR)
+
+    def test_base_round_with_a_different_parent_is_rejected(self):
+        with self.assertRaises(AutoError):
+            validate_proposal(self._p(base_round_id='r1', parent_node_id='node-2'),
+                              ['node-1', 'node-2'], self.PRIOR)
+
+    def test_unknown_base_round_is_rejected(self):
+        with self.assertRaises(AutoError):
+            validate_proposal(self._p(base_round_id='r9'), ['node-1'], self.PRIOR)
+
+    def test_without_a_base_round_is_unaffected(self):
+        validate_proposal(self._p(), ['node-1'], self.PRIOR)
 
 if __name__=='__main__': unittest.main()
