@@ -34,7 +34,7 @@ class AutoTests(unittest.TestCase):
     def tearDown(self): self.tmp.cleanup()
     def test_end_to_end_and_stops(self):
         seen=[]; agent_calls=0; creates=[]
-        def fake(argv, *, cwd, stdin=None):
+        def fake(argv, *, cwd, stdin=None, **kwargs):
             nonlocal agent_calls
             seen.append(argv[:2])
             if argv[0]=='pi':
@@ -67,7 +67,7 @@ class AutoTests(unittest.TestCase):
         self.assertNotIn('--tag-id',prereg[0])
     def test_graph_write_reuses_idempotency_key_after_uncertain_failure(self):
         keys=[]; calls=0
-        def fake(argv, *, cwd, stdin=None):
+        def fake(argv, *, cwd, stdin=None, **kwargs):
             nonlocal calls
             if argv[0]=='pi':
                 if 'Files you may change:' in stdin:
@@ -88,7 +88,7 @@ class AutoTests(unittest.TestCase):
         self.contract['max_experiments']=3
         s=Store(self.db); s.db.execute('UPDATE campaigns SET contract=? WHERE id="c"',(json.dumps(self.contract),)); s.close()
         count=0
-        def fake(argv, *, cwd, stdin=None):
+        def fake(argv, *, cwd, stdin=None, **kwargs):
             nonlocal count
             if argv[0]=='pi':
                 if 'Files you may change:' in stdin:

@@ -46,9 +46,13 @@ def _decision(text):
     raise json.JSONDecodeError('no JSON object in the model reply', text, 0)
 
 
-def command(argv, cwd, stdin=None):
+# A reasoning Pi call can run to ten minutes by itself; 600s killed a real round mid-write.
+PI_TIMEOUT = 1800
+
+
+def command(argv, cwd, stdin=None, timeout=600):
     try:
-        proc = subprocess.run(argv, cwd=cwd, input=stdin, text=True, capture_output=True, timeout=600, check=True)
+        proc = subprocess.run(argv, cwd=cwd, input=stdin, text=True, capture_output=True, timeout=timeout, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
         raise AutoError(f'{argv[0]} failed: {exc}') from exc
     if argv[0] == 'pi' and '--mode' in argv:
@@ -263,7 +267,7 @@ def run_auto(db_path, campaign_id, *, call=command):
                 # without `hypothesis` and blocked the campaign. Give the model its own validation error
                 # back, bounded, instead of losing the round.
                 for _attempt in range(3):
-                    model_output=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the requested JSON decision.'],cwd=str(src),stdin=prompt)
+                    model_output=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the requested JSON decision.'],cwd=str(src),stdin=prompt,timeout=PI_TIMEOUT)
                     usage=model_output.get('usage') if isinstance(model_output,dict) and 'decision' in model_output else None
                     proposal=model_output['decision'] if isinstance(model_output,dict) and 'decision' in model_output else model_output
                     try:
@@ -319,7 +323,7 @@ def run_auto(db_path, campaign_id, *, call=command):
                          + 'Files you may change:' + NL + (NL + NL).join(bodies))
                 files_out=None
                 for _attempt in range(3):
-                    out=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the requested JSON.'],cwd=str(code),stdin=prompt2)
+                    out=call(['pi','--mode','json','--model',a['model'],'--no-session','--tools','read,grep,find,ls','-p','Return the requested JSON.'],cwd=str(code),stdin=prompt2,timeout=PI_TIMEOUT)
                     decision=out['decision'] if isinstance(out,dict) and 'decision' in out else out
                     try:
                         files_out=_validate_files((decision or {}).get('files') if isinstance(decision,dict) else None, a['allowed_paths'])
